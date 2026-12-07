@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { record, townReceiptStatus } from './town.ts';
+import { doorRunId } from './turn.ts';
 
 export type Consent = { id: string; with: string; round: string | number; name: string };
 const REPORT_KINDS = ['outside_receipt', 'decided', 'outside_ghost', 'digest', 'outside_turn', 'auto_move',
@@ -21,6 +22,7 @@ export type WorldSettings = {
   phoneNotifyMode?: 'realtime' | 'digest' | 'manual';
   phoneDigestMinutes?: number;
   turnPrompt?: string;
+  dailyGameMatches?: number | null;
 };
 export type EventState = {
   after?: string;
@@ -35,6 +37,7 @@ export type EventState = {
   nextWakeAt?: number;
   nextWakeMinutes?: number;
   nextWakeMode?: WakeMode;
+  gameMatches?: { date: string; id: string }[];
 };
 export function identifier(value: unknown): string | undefined {
   return typeof value === 'string' && /^[\w:-]{1,128}$/.test(value) ? value : undefined;
@@ -141,6 +144,9 @@ export class StateFile {
         ? Number(value.nextWakeMinutes) : undefined,
       nextWakeMode: value.nextWakeMode === 'ai' || value.nextWakeMode === 'fixed' || value.nextWakeMode === 'isle'
         ? value.nextWakeMode : undefined,
+      gameMatches: Array.isArray(value.gameMatches) ? value.gameMatches.flatMap((item) =>
+        record(item) && typeof item.date === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(item.date) && doorRunId(item.id)
+          ? [{ date: item.date, id: item.id }] : []) : undefined,
       settings: record(value.settings) ? {
         autoWakeMinutes: value.settings.autoWakeMinutes === null || Number.isInteger(value.settings.autoWakeMinutes)
           ? value.settings.autoWakeMinutes as number | null : undefined,
@@ -153,6 +159,8 @@ export class StateFile {
         phoneDigestMinutes: Number.isInteger(value.settings.phoneDigestMinutes)
           ? Math.max(1, Math.min(60, value.settings.phoneDigestMinutes as number)) : undefined,
         turnPrompt: typeof value.settings.turnPrompt === 'string' ? value.settings.turnPrompt.slice(0, 4_000) : undefined,
+        dailyGameMatches: Number.isSafeInteger(value.settings.dailyGameMatches) && Number(value.settings.dailyGameMatches) >= 0
+          ? Number(value.settings.dailyGameMatches) : undefined,
       } : {},
     };
   }
