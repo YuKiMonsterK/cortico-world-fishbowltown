@@ -253,6 +253,28 @@ function operationReceipt(response: ObjectData): ObjectData | undefined {
   return { text: response.text, code: response.code, ...nested };
 }
 
+function outgoingPhoneTexts(answer: unknown): { to: string; text: string }[] {
+  if (!record(answer) || !Array.isArray(answer.phone)) return [];
+  return answer.phone.flatMap((item) => record(item) && typeof item.to === 'string' && typeof item.text === 'string'
+    && item.to.trim() && item.text.trim() ? [{ to: item.to.trim(), text: item.text.trim() }] : []).slice(0, 2);
+}
+
+function confirmedPhoneTexts(data: ObjectData, drafts: ReturnType<typeof outgoingPhoneTexts>, since: number, until: number): number {
+  if (!Array.isArray(data.threads)) return 0;
+  const matched = new Set<string>();
+  for (const draft of drafts) {
+    const thread = data.threads.find((item) => record(item) && item.kind === 'dm'
+      && Array.isArray(item.with) && item.with.length === 1 && record(item.with[0]) && item.with[0].fish_id === draft.to);
+    if (!record(thread) || !Array.isArray(thread.messages)) continue;
+    const message = thread.messages.find((item) => record(item) && typeof item.msg_id === 'string' && !matched.has(item.msg_id)
+      && typeof item.from === 'string' && item.from !== draft.to && item.from.length > 0 && item.kind === 'text' && item.state === 'sent'
+      && typeof item.text === 'string' && item.text.trim() === draft.text
+      && typeof item.ts === 'number' && item.ts >= since && item.ts <= until);
+    if (record(message) && typeof message.msg_id === 'string') matched.add(message.msg_id);
+  }
+  return matched.size;
+}
+
 function summarizeReceipt(response: ObjectData, api: Town, includeAccount = false): string | undefined {
   const receipt = operationReceipt(response);
   if (!receipt) return;
@@ -784,6 +806,8 @@ export class FishbowlWorld implements World {
     if ('error' in result) return { failed: true as const, text: run.api.redact(result.error) };
     const agencyAnswer: ObjectData | undefined = turn.kind === 'agency' && turn.reply.format === 'json'
       ? JSON.parse(result.answer) : undefined;
+    const responseAnswer = turn.kind === 'jingyu' && turn.reply.format === 'json' ? JSON.parse(result.answer) : result.answer;
+    const phoneTexts = outgoingPhoneTexts(agencyAnswer ?? responseAnswer);
     const world = agencyAnswer?.world;
     const doorStep = record(world) && world.do === 'door_step';
     if (agencyAnswer && gameUsage(run).full && startsGame(agencyAnswer, turn.doorGame)) {
@@ -796,7 +820,7 @@ export class FishbowlWorld implements World {
       let limited = 0;
       while (!signal.aborted && turn.deadline > Date.now()) {
         try {
-          const responseAnswer = turn.kind === 'jingyu' ? JSON.parse(result.answer) : result.answer;
+          const sentAt = Date.now();
           const response = await run.api.request('turns/' + encodeURIComponent(turn.id), signal,
             { answer: responseAnswer, ...(result.fields ?? {}) }, Math.max(1, Math.ceil(turn.deadline - Date.now())));
           if (signal.aborted) break;
@@ -843,7 +867,10 @@ export class FishbowlWorld implements World {
               : actionFailed && turn.kind === 'game'
                 ? '这一步已交卷。请等新的回合，并查看小镇是否记录了自动代打。' : '';
             const quotaNotice = (turn.kind === 'door' || turn.kind === 'game' || doorStep) && gameUsage(run).full ? GAME_QUOTA_FULL : '';
-            return [lead, outcome, shopRentHint, gameFailure, result.notice, quotaNotice].filter(Boolean).join(' ');
+            const phoneNotice = phoneTexts.length && !(Array.isArray(operation?.fields)
+              && operation.fields.some((field) => record(field) && field.field === 'phone'))
+              ? await this.checkSentPhoneTexts(run, phoneTexts, sentAt, signal, doorStep || Boolean(turn.doorGame)) : '';
+            return [lead, outcome, phoneNotice, shopRentHint, gameFailure, result.notice, quotaNotice].filter(Boolean).join(' ');
           }
           const proposal = result.proposal;
           run.proposals.set(turn.id, { id: randomUUID(), proposal, expiresAt: Date.now() + PROPOSAL_TTL });
@@ -870,6 +897,21 @@ export class FishbowlWorld implements World {
       return { failed: true as const, text: '未能在期限内确认提交。' };
     } finally {
       turn.submitting = false;
+    }
+  }
+
+  private async checkSentPhoneTexts(run: Runtime, drafts: ReturnType<typeof outgoingPhoneTexts>, sentAt: number,
+    signal: AbortSignal, urgent: boolean): Promise<string> {
+    const unknown = '小手机：小镇未确认文字是否送出，请先核对小手机记录或下一个回合，避免重复发送。';
+    if (urgent || signal.aborted) return unknown;
+    try {
+      const data = await run.api.request('phone', signal, undefined, 2_000);
+      const count = confirmedPhoneTexts(data, drafts, (sentAt - 2_000) / 1_000, (Date.now() + 2_000) / 1_000);
+      if (!count) return unknown;
+      return count === drafts.length ? `小手机：已在小镇会话核对 ${count} 条文字送出。`
+        : `小手机：已核对 ${count} 条文字送出，另 ${drafts.length - count} 条尚无确认，请先核对再决定是否重发。`;
+    } catch {
+      return unknown;
     }
   }
 

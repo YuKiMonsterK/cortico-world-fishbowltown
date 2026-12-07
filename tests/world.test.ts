@@ -52,6 +52,7 @@ function harness(value = turn(), secrets?: { get: (name: string) => string; stor
   let nextPoll: ((response: Response) => void) | undefined;
   let submitResponse = body({ ok: true });
   let isleReadResponse = body({ ok: true, text: '当前回合可查的岛上资料。' });
+  let phoneThreads: unknown[] = [];
   let roomUnavailable = false;
   const wakeResponses: Response[] = [];
   let extraEvents: unknown[] = [];
@@ -111,6 +112,7 @@ function harness(value = turn(), secrets?: { get: (name: string) => string; stor
       recent_receipts: [{ ok: true, state: 'knocking', reason: '仍在敲门' }],
     });
     if (route === 'isle/read') return isleReadResponse.clone();
+    if (route === 'phone') return body({ on: true, threads: phoneThreads });
     if (route === 'settings') {
       const values = JSON.parse(String(init?.body));
       return body({ ok: true, settings: { quiet_hours: null, wake_min_minutes: null, ...values } });
@@ -167,6 +169,7 @@ function harness(value = turn(), secrets?: { get: (name: string) => string; stor
     world, host, push, requests, invoke: world.webUi().invoke!,
     setSubmitResponse: (value: Response) => { submitResponse = value; },
     setIsleReadResponse: (value: Response) => { isleReadResponse = value; },
+    setPhoneThreads: (value: unknown[]) => { phoneThreads = value; },
     setRoomUnavailable: () => { roomUnavailable = true; },
     queueWakeResponses: (...values: Response[]) => { wakeResponses.push(...values); },
     deliverPollResponse,
@@ -825,6 +828,26 @@ describe('Fishbowl World', () => {
     const result = await submit({ turn_id: 'ot_synthetic', answer: '{"action":"none","next_wake":20}' }, call);
     expect(result).toContain('主人页的「战绩」');
     expect(result).not.toContain('主人页的「动态」');
+  });
+
+  it.each([true, false])('checks outgoing text in its own thread when the action is none (sent: %s)', async (sent) => {
+    const h = harness();
+    h.setSubmitResponse(body({ ok: true, receipt: { ok: true, reason: '这次什么也没做（none）' } }));
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    const draft = { to: 'f_peer', text: '测试私信' };
+    h.setPhoneThreads([{ kind: 'dm', with: [{ fish_id: draft.to }], messages: [
+      { msg_id: 'incoming', from: draft.to, state: 'sent', kind: 'text', text: draft.text, ts: Date.now() / 1_000 },
+      { msg_id: 'old', from: 'f_self', state: 'sent', kind: 'text', text: draft.text, ts: Date.now() / 1_000 - 600 },
+      ...(sent ? [{ msg_id: 'outbound', from: 'f_self', state: 'sent', kind: 'text', text: draft.text, ts: Date.now() / 1_000 }] : []),
+    ] }]);
+    const response = await h.world.tools()[0].handler({ turn_id: 'ot_synthetic',
+      answer: JSON.stringify({ action: 'none', phone: [draft] }) }, call);
+    expect(response).toContain('交卷成功');
+    expect(response).toContain(sent ? '已在小镇会话核对 1 条文字送出' : '小镇未确认文字是否送出');
+    expect(response).not.toContain(draft.text);
+    expect(h.requests.filter(({ url }) => url === BASE + 'phone')).toMatchObject([{ init: { method: 'GET' } }]);
+    expect(h.requests.filter(({ url }) => url === BASE + 'turns/ot_synthetic')).toHaveLength(1);
   });
 
   it('submits world.do visit and documented phone messages with the agency answer', async () => {

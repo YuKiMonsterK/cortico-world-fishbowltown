@@ -496,6 +496,7 @@ function mountPanel(ctx, page) {
         gameQuotaInput.type = 'number';
         gameQuotaInput.min = '0';
         gameQuotaInput.step = '1';
+        gameQuotaInput.inputMode = 'numeric';
         gameQuotaInput.placeholder = '留空表示不限';
         gameQuotaLabel.append(gameQuotaInput);
         const gameQuotaHelp = document.createElement('div');
@@ -509,7 +510,11 @@ function mountPanel(ctx, page) {
           gameQuotaRules.append(entry);
         }
         gameQuotaHelp.append(gameQuotaExample, gameQuotaRules);
-        gameQuotaCard.append(gameQuotaLabel, gameQuotaHelp);
+        const gameQuotaSaveStatus = document.createElement('p');
+        gameQuotaSaveStatus.className = 'fb-muted';
+        gameQuotaSaveStatus.setAttribute('role', 'status');
+        gameQuotaSaveStatus.textContent = '修改后自动保存';
+        gameQuotaCard.append(gameQuotaLabel, gameQuotaHelp, gameQuotaSaveStatus);
         const townScheduleCard = card('小镇作息');
         townScheduleCard.classList.add('fb-wide');
         const townScheduleFields = document.createElement('div');
@@ -580,13 +585,18 @@ function mountPanel(ctx, page) {
         let settingsDirty = false;
         let wakeSettingsDirty = false;
         let phoneSettingsDirty = false;
+        let gameQuotaDirty = false;
+        let gameQuotaEdit = 0;
+        let gameQuotaSavingEdit = -1;
         let wakeSaveTimer;
         let phoneSaveTimer;
+        let gameQuotaSaveTimer;
         let accessCodeMessagePinned = false;
         let portraitObjectUrl;
         let portraitSource = '';
         let portraitRequestSource = '';
         ctx.own({ dispose() { if (portraitObjectUrl) URL.revokeObjectURL(portraitObjectUrl); } });
+        ctx.own({ dispose() { clearTimeout(gameQuotaSaveTimer); } });
 
         async function call(method, args = []) {
           if (busy) return null;
@@ -804,12 +814,14 @@ function mountPanel(ctx, page) {
             }
             const settings = data.settings ?? {};
             const settingsKey = JSON.stringify(settings);
+            if (page === 'settings' && !gameQuotaDirty && document.activeElement !== gameQuotaInput) {
+              gameQuotaInput.value = settings.dailyGameMatches == null ? '' : String(settings.dailyGameMatches);
+            }
             if (page === 'settings' && settingsKey !== settingsFingerprint && !settingsDirty && !wakeSettingsDirty && !phoneSettingsDirty && !settingsPage.contains(document.activeElement)) {
               settingsFingerprint = settingsKey;
               autoInput.value = settings.autoWakeMinutes == null ? '0' : String(settings.autoWakeMinutes);
               manualInput.value = String(settings.manualWakeMinutes ?? 5);
               jingyuInput.value = String(settings.jingyuPerDay ?? 10);
-              gameQuotaInput.value = settings.dailyGameMatches == null ? '' : String(settings.dailyGameMatches);
               phoneModeInput.value = settings.phoneNotifyMode ?? 'digest';
               phoneDigestInput.value = String(settings.phoneDigestMinutes ?? 5);
               phoneDigestGroup.hidden = phoneModeInput.value !== 'digest';
@@ -997,6 +1009,52 @@ function mountPanel(ctx, page) {
           }
         }
 
+        async function saveGameQuota() {
+          const edit = gameQuotaEdit;
+          if (ctx.signal.aborted || !gameQuotaDirty || gameQuotaSavingEdit === edit) return;
+          const raw = gameQuotaInput.value;
+          const limit = raw === '' ? null : Number(raw);
+          if (!gameQuotaInput.validity.valid || (limit !== null && !Number.isSafeInteger(limit))) {
+            gameQuotaSaveStatus.textContent = '请填 0 或以上的整数，留空表示不限。';
+            return;
+          }
+          gameQuotaSavingEdit = edit;
+          gameQuotaSaveStatus.textContent = '正在自动保存…';
+          let result;
+          try {
+            result = await ctx.invoke('saveSettings', [{ dailyGameMatches: limit }]);
+          } catch {
+            result = null;
+          } finally {
+            if (gameQuotaSavingEdit === edit) gameQuotaSavingEdit = -1;
+          }
+          if (ctx.signal.aborted || gameQuotaEdit !== edit) return;
+          gameQuotaDirty = !result?.ok;
+          gameQuotaSaveStatus.textContent = result?.ok ? '已自动保存'
+            : (result?.message ?? '自动保存失败，离开输入框后可再试一次。');
+        }
+
+        gameQuotaInput.addEventListener('input', () => {
+          gameQuotaEdit += 1;
+          gameQuotaDirty = true;
+          clearTimeout(gameQuotaSaveTimer);
+          // An empty field may be temporary while replacing the previous number.
+          const clearing = gameQuotaInput.value === '' && !gameQuotaInput.validity.badInput;
+          gameQuotaSaveStatus.textContent = clearing ? '离开输入框后保存为不限' : '等待自动保存…';
+          if (!clearing) {
+            gameQuotaSaveTimer = setTimeout(() => { void saveGameQuota(); }, 500);
+          }
+        }, { signal: ctx.signal });
+        gameQuotaInput.addEventListener('blur', () => {
+          clearTimeout(gameQuotaSaveTimer);
+          void saveGameQuota();
+        }, { signal: ctx.signal });
+        gameQuotaInput.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter') return;
+          event.preventDefault();
+          gameQuotaInput.blur();
+        }, { signal: ctx.signal });
+
         wake.addEventListener('click', () => call('wake'), { signal: ctx.signal });
         accessCode.addEventListener('input', () => {
           accessCodeMessagePinned = false;
@@ -1057,7 +1115,6 @@ function mountPanel(ctx, page) {
             autoWakeMinutes, manualWakeMinutes: Number(manualInput.value),
             jingyuPerDay: Number(jingyuInput.value), phoneNotifyMode: phoneModeInput.value,
             phoneDigestMinutes: Number(phoneDigestInput.value), turnPrompt: promptArea.value,
-            dailyGameMatches: gameQuotaInput.value === '' ? null : Number(gameQuotaInput.value),
           }]);
           if (result?.ok) {
             settingsDirty = false;
@@ -1072,7 +1129,7 @@ function mountPanel(ctx, page) {
         form.addEventListener('input', (event) => {
           if (townScheduleCard.contains(event.target)) return;
           if (event.target === autoInput || event.target === manualInput) scheduleWakeSettingsSave();
-          else if (event.target !== phoneModeInput && event.target !== phoneDigestInput) settingsDirty = true;
+          else if (event.target !== phoneModeInput && event.target !== phoneDigestInput && event.target !== gameQuotaInput) settingsDirty = true;
         }, { signal: ctx.signal });
         ctx.root.replaceChildren(style, root);
         void renderLocal();

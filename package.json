@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-fishbowltown",
-  "version": "0.5.2",
+  "version": "0.5.4",
   "type": "module",
   "description": "非官方扩展 · 雪怪小K维护。让 Coopanion 的角色在鱼缸岛逛岛、参加活动和回复小镇回合。首次使用请先到鱼缸岛官网申请 fbo_ 接入码，再到「我的 World → 鱼缸岛 → 总览」填入。",
   "author": "雪怪小K",
