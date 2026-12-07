@@ -31,7 +31,7 @@ function mountPanel(ctx, page) {
         style.textContent = `
           .fb, .fb * { box-sizing: border-box; }
           .fb { --fb-ink:#153344; --fb-mute:#607986; --fb-blue:#167f91; --fb-line:#d8e7e8; --fb-pale:#f3f8f7; width:100%; max-width:100%; padding:clamp(14px, 2.7vw, 30px); color:var(--text, var(--fb-ink)); font:inherit; overflow-wrap:anywhere; background:linear-gradient(145deg, color-mix(in srgb, var(--fb-pale) 75%, transparent), transparent 60%); }
-          .fb-shell { width:100%; max-width:1180px; margin:0 auto; }
+          .fb-shell { width:100%; max-width:1180px; margin:0 auto; container-type:inline-size; }
           .fb header { display:flex; align-items:center; justify-content:space-between; gap:18px; flex-wrap:wrap; margin-bottom:18px; padding:2px 2px 17px; border-bottom:1px solid var(--fb-line); }
           .fb h1 { font-size:1.45rem; letter-spacing:.01em; margin:0; }
           .fb h2 { font-size:1rem; margin:0 0 12px; }
@@ -58,14 +58,33 @@ function mountPanel(ctx, page) {
           .fb-help-details summary { color:var(--accent, #4778c8); }
           .fb-help-details p { margin-top:9px; }
           .fb-feature { grid-column:span 6 !important; }
-          .fb-connection-card { grid-column:span 4 !important; }
           .fb-isle-card { grid-column:span 8 !important; }
           .fb-isle-data { grid-column:1 / -1 !important; }
           .fb-isle-status { font-size:1.05rem; font-weight:650; color:var(--fb-ink); }
           .fb-isle-list { list-style:none; margin:16px 0 0; padding:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:10px; }
           .fb-isle-list li { min-width:0; padding:12px 14px; border:1px solid var(--fb-line); border-radius:12px; background:var(--fb-pale); line-height:1.55; }
-          .fb-metric { grid-column:span 3 !important; }
+          .fb-overview-status, .fb-overview-metrics { grid-column:1 / -1; display:grid; gap:14px; }
+          .fb-overview-status { grid-template-columns:repeat(3,minmax(0,1fr)); }
+          .fb-overview-metrics { grid-template-columns:repeat(4,minmax(0,1fr)); }
           .fb-metric p:first-of-type { font-size:1.45rem; line-height:1.2; font-weight:700; letter-spacing:-.02em; color:var(--fb-ink); margin-top:13px; }
+          .fb-quota-value { font-variant-numeric:tabular-nums; }
+          .fb-quota-help { margin-top:12px; }
+          .fb-quota-help ul { margin:8px 0 0; padding-inline-start:1.25em; line-height:1.6; }
+          .fb-settings-grid { align-items:start; }
+          .fb-schedule-fields { grid-template-columns:repeat(3,minmax(0,1fr)); }
+          .fb-schedule-actions { margin-top:14px; }
+          @container (max-width:700px) {
+            .fb-overview-status, .fb-overview-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+            .fb-overview-status > .fb-connection-card { grid-column:1 / -1; }
+          }
+          @container (max-width:520px) {
+            .fb-settings-grid > .fb-card.fb-feature { grid-column:1 / -1 !important; }
+            .fb-schedule-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+            .fb-schedule-fields > label:first-child { grid-column:1 / -1; }
+          }
+          @container (max-width:380px) {
+            .fb-overview-status, .fb-overview-metrics { grid-template-columns:minmax(0,1fr); gap:10px; }
+          }
           .fb-pending-card { grid-column:1 / -1 !important; border-width:1px; }
           .fb-pending-card[data-state='clear'] { background:linear-gradient(115deg,#edf8f0,#f9fcfa); border-color:#c5e3ce; }
           .fb-pending-card[data-state='pending'] { background:linear-gradient(115deg,#fff6e8,#fffdfa); border-color:#f0d29a; }
@@ -212,7 +231,6 @@ function mountPanel(ctx, page) {
         const nextWakeText = document.createElement('p');
         nextWakeCard.append(nextWakeText);
         const balanceCard = card('余额');
-        balanceCard.classList.add('fb-feature');
         const balanceText = document.createElement('p');
         const balanceNote = document.createElement('p');
         balanceNote.className = 'fb-muted';
@@ -264,11 +282,14 @@ function mountPanel(ctx, page) {
         olderTurnList.className = 'fb-list';
         olderTurns.append(olderTurnsSummary, olderTurnList);
         recentCard.append(recentList, olderTurns);
-        const gameUsageCard = card('游戏回合额度');
+        const gameUsageCard = card('今日游戏局数');
         gameUsageCard.classList.add('fb-metric');
+        const gameQuotaValue = document.createElement('p');
+        gameQuotaValue.className = 'fb-quota-value';
+        gameQuotaValue.textContent = '—';
         const gameQuotaNote = document.createElement('p');
         gameQuotaNote.className = 'fb-muted';
-        gameUsageCard.append(gameQuotaNote);
+        gameUsageCard.append(gameQuotaValue, gameQuotaNote);
         const townReportCard = card('小镇回报');
         townReportCard.classList.add('fb-wide');
         const townReportList = document.createElement('ul');
@@ -282,7 +303,13 @@ function mountPanel(ctx, page) {
         townReportCard.append(townReportList, olderTownReports);
         statusCard.classList.add('fb-connection-card');
         for (const metric of [idleCard, nextWakeCard, balanceCard, ghostCard]) metric.classList.add('fb-metric');
-        overviewGrid.append(accessCard, pendingCard, phoneUnreadCard, statusCard, idleCard, nextWakeCard, balanceCard, ghostCard, gameUsageCard, recentCard, townReportCard);
+        const overviewStatus = document.createElement('div');
+        overviewStatus.className = 'fb-overview-status';
+        overviewStatus.append(statusCard, phoneUnreadCard, gameUsageCard);
+        const overviewMetrics = document.createElement('div');
+        overviewMetrics.className = 'fb-overview-metrics';
+        overviewMetrics.append(idleCard, nextWakeCard, balanceCard, ghostCard);
+        overviewGrid.append(accessCard, pendingCard, overviewStatus, overviewMetrics, recentCard, townReportCard);
         overviewPage.append(overviewGrid);
 
         const islePage = document.createElement('section');
@@ -339,7 +366,7 @@ function mountPanel(ctx, page) {
 
         const settingsPage = document.createElement('section');
         const settingsGrid = document.createElement('form');
-        settingsGrid.className = 'fb-grid';
+        settingsGrid.className = 'fb-grid fb-settings-grid';
         const form = settingsGrid;
         const wakeCard = card('唤醒节奏');
         wakeCard.classList.add('fb-feature');
@@ -461,22 +488,32 @@ function mountPanel(ctx, page) {
         socialGroup.append(jingyuLabel, jingyuInfo);
         socialFields.append(socialGroup);
         socialCard.append(socialFields);
-        const gameQuotaCard = card('游戏回合额度');
+        const gameQuotaCard = card('游戏局数限制');
+        gameQuotaCard.classList.add('fb-feature');
         const gameQuotaLabel = document.createElement('label');
-        gameQuotaLabel.textContent = '每日游戏回合上限';
+        gameQuotaLabel.textContent = '每日最多几局';
         const gameQuotaInput = document.createElement('input');
         gameQuotaInput.type = 'number';
         gameQuotaInput.min = '0';
         gameQuotaInput.step = '1';
         gameQuotaInput.placeholder = '留空表示不限';
         gameQuotaLabel.append(gameQuotaInput);
-        const gameQuotaHelp = document.createElement('p');
-        gameQuotaHelp.className = 'fb-muted';
-        gameQuotaHelp.textContent = '按实际投递的牌桌与门后比赛回合计数，北京时间午夜重置。达到上限后停止新报名，已开局继续；填 0 暂停新报名。';
+        const gameQuotaHelp = document.createElement('div');
+        gameQuotaHelp.className = 'fb-quota-help fb-muted';
+        const gameQuotaExample = document.createElement('p');
+        gameQuotaExample.textContent = '一场游戏算 1 局，同一场打了 5 轮也只算 1 局。';
+        const gameQuotaRules = document.createElement('ul');
+        for (const rule of ['额度用完后暂停新报名，已开局可以打完。', '留空表示不限，填 0 暂停新报名。每天北京时间 00:00 重置。']) {
+          const entry = document.createElement('li');
+          entry.textContent = rule;
+          gameQuotaRules.append(entry);
+        }
+        gameQuotaHelp.append(gameQuotaExample, gameQuotaRules);
         gameQuotaCard.append(gameQuotaLabel, gameQuotaHelp);
         const townScheduleCard = card('小镇作息');
+        townScheduleCard.classList.add('fb-wide');
         const townScheduleFields = document.createElement('div');
-        townScheduleFields.className = 'fb-settings-fields';
+        townScheduleFields.className = 'fb-settings-fields fb-schedule-fields';
         const townWakeLabel = document.createElement('label');
         townWakeLabel.textContent = '最短自主间隔（分钟）';
         const townWake = document.createElement('input');
@@ -503,7 +540,10 @@ function mountPanel(ctx, page) {
         const townScheduleStatus = document.createElement('p');
         townScheduleStatus.setAttribute('role', 'status');
         townScheduleStatus.textContent = '先读取小镇当前设置。最短间隔填 0 表示不限，勿扰两项都留空可关闭。';
-        townScheduleCard.append(townScheduleFields, readSchedule, saveSchedule, townScheduleStatus);
+        const scheduleActions = document.createElement('div');
+        scheduleActions.className = 'fb-actions fb-schedule-actions';
+        scheduleActions.append(readSchedule, saveSchedule);
+        townScheduleCard.append(townScheduleFields, scheduleActions, townScheduleStatus);
         const promptLabel = document.createElement('label');
         promptLabel.textContent = '回合补充提示词（最多 4000 字）';
         const promptArea = document.createElement('textarea');
@@ -528,7 +568,7 @@ function mountPanel(ctx, page) {
         const promptPre = document.createElement('pre');
         promptDetails.append(promptSummary, promptPre);
         promptCard.append(promptDescription, promptLabel, promptInfo, promptDetails, save, formStatus);
-        settingsGrid.append(wakeCard, phoneCard, socialCard, gameQuotaCard, townScheduleCard, promptCard);
+        settingsGrid.append(wakeCard, phoneCard, gameQuotaCard, socialCard, townScheduleCard, promptCard);
         settingsPage.append(settingsGrid);
 
         shell.append(header, feedback, page === 'overview' ? overviewPage : page === 'settings' ? settingsPage : islePage);
@@ -753,7 +793,9 @@ function mountPanel(ctx, page) {
                 renderRecent(data.recentTurns);
               }
               const usage = data.gameUsage;
-              gameQuotaNote.textContent = usage ? `今日已投递 ${usage.used}${usage.limit === null ? '' : `／${usage.limit}`} 个游戏回合${usage.full ? ' · 停止新报名' : ''}` : '';
+              gameQuotaValue.textContent = usage ? `${usage.used}${usage.limit === null ? '' : ` / ${usage.limit}`} 局` : '—';
+              gameQuotaNote.textContent = usage?.full ? '已停止新报名，已开局可继续'
+                : usage?.limit === null ? '未设每日上限' : usage ? `今天还可报名 ${usage.limit - usage.used} 局` : '';
               const reportKey = JSON.stringify(data.townReports ?? []);
               if (reportKey !== townReportFingerprint) {
                 townReportFingerprint = reportKey;
@@ -767,7 +809,7 @@ function mountPanel(ctx, page) {
               autoInput.value = settings.autoWakeMinutes == null ? '0' : String(settings.autoWakeMinutes);
               manualInput.value = String(settings.manualWakeMinutes ?? 5);
               jingyuInput.value = String(settings.jingyuPerDay ?? 10);
-              gameQuotaInput.value = settings.dailyGameTurns == null ? '' : String(settings.dailyGameTurns);
+              gameQuotaInput.value = settings.dailyGameMatches == null ? '' : String(settings.dailyGameMatches);
               phoneModeInput.value = settings.phoneNotifyMode ?? 'digest';
               phoneDigestInput.value = String(settings.phoneDigestMinutes ?? 5);
               phoneDigestGroup.hidden = phoneModeInput.value !== 'digest';
@@ -1015,7 +1057,7 @@ function mountPanel(ctx, page) {
             autoWakeMinutes, manualWakeMinutes: Number(manualInput.value),
             jingyuPerDay: Number(jingyuInput.value), phoneNotifyMode: phoneModeInput.value,
             phoneDigestMinutes: Number(phoneDigestInput.value), turnPrompt: promptArea.value,
-            dailyGameTurns: gameQuotaInput.value === '' ? null : Number(gameQuotaInput.value),
+            dailyGameMatches: gameQuotaInput.value === '' ? null : Number(gameQuotaInput.value),
           }]);
           if (result?.ok) {
             settingsDirty = false;

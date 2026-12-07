@@ -100,6 +100,7 @@ type RecentTurn = {
   wakeSource?: string;
   competitionWake?: boolean;
   doorChoicePending?: boolean;
+  matchId?: string;
   missedCount?: number;
   missedMoves?: string[];
   receipt?: ReturnType<typeof townReceiptStatus>;
@@ -117,8 +118,8 @@ type Runtime = {
   isleRules?: { version: string; text: string };
   isleRulesRequests: Map<string, Promise<string>>;
   jobs: Promise<void>[];
-  gameTurns: { date: string; ids: Set<string> };
-  gameTurnsWrite?: Promise<void>;
+  gameMatches: Map<string, string>;
+  gameMatchesWrite?: Promise<void>;
   stateReady: boolean;
   wakeAt: number;
   nextAgencyRequestAt: number;
@@ -144,15 +145,19 @@ type Runtime = {
   eventStatus: string;
 };
 
+const DAY_MS = 86_400_000;
+function townDate(now = Date.now()): string {
+  return new Date(now + 8 * 3_600_000).toISOString().slice(0, 10);
+}
+
 function gameUsage(run: Runtime) {
-  const date = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
-  if (run.gameTurns.date !== date) run.gameTurns = { date, ids: new Set() };
-  const limit = run.state.current.settings.dailyGameTurns ?? null;
-  const used = run.gameTurns.ids.size;
+  const date = townDate();
+  const limit = run.state.current.settings.dailyGameMatches ?? null;
+  const used = [...run.gameMatches.values()].filter((day) => day === date).length;
   return { used, limit, full: limit !== null && used >= limit };
 }
 
-const GAME_QUOTA_FULL = '今天的游戏回合额度已满。暂停开新局和报名；已经开始的比赛照常答。';
+const GAME_QUOTA_FULL = '今天的游戏局数已达上限。暂停开新局和报名；已经开始的比赛照常答。';
 const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
 type SecretAccess = {
   get: (name: string) => string;
@@ -421,23 +426,21 @@ export class FishbowlWorld implements World {
       const item = run.recentTurns.find((turn) => turn.deliveryKey === event.meta?.fishbowlDeliveryKey);
       if (!item) continue;
       if (item.competitionWake || item.kind === 'game' || item.kind === 'door') {
-        const game = run.turns.get(item.id)?.doorGame;
         run.host.log.info('fishbowl.game.delivery', {
-          turnId: item.id, kind: item.kind, wakeSource: item.wakeSource, matchId: game ? run.api.redact(game) : undefined, outcome,
+          turnId: item.id, kind: item.kind, wakeSource: item.wakeSource,
+          matchId: item.matchId ? run.api.redact(item.matchId) : undefined, outcome,
         });
       }
       if (outcome === 'delivered') {
         item.deliveredAt ??= Date.now();
-        const isGame = item.kind === 'door' || item.kind === 'game' || item.doorChoicePending;
-        if (isGame) {
-          gameUsage(run);
-          if (!run.gameTurns.ids.has(item.id)) {
-            run.gameTurns.ids.add(item.id);
-            const gameTurnsToday = { date: run.gameTurns.date, ids: [...run.gameTurns.ids] };
-            run.gameTurnsWrite = run.state.update((state) => ({ ...state, gameTurnsToday })).catch(() => {
-              run.host.log.warn('fishbowl.game.quota_save_failed');
-            });
-          }
+        const earliest = townDate(item.deliveredAt - DAY_MS);
+        if (item.matchId && !run.gameMatches.has(item.matchId)) {
+          for (const [id, date] of run.gameMatches) if (date < earliest) run.gameMatches.delete(id);
+          run.gameMatches.set(item.matchId, townDate(item.deliveredAt));
+          const gameMatches = [...run.gameMatches].map(([id, date]) => ({ date, id }));
+          run.gameMatchesWrite = run.state.update((state) => ({ ...state, gameMatches })).catch(() => {
+            run.host.log.warn('fishbowl.game.quota_save_failed');
+          });
         }
       }
       if (item.status === '待投递') item.status = outcome === 'delivered' ? '待回答' : '已丢弃';
@@ -475,7 +478,7 @@ export class FishbowlWorld implements World {
       recentTurns: [], isleRulesRequests: new Map(), stateReady: true, wakeAt: 0, status: '正在连接', eventStatus: '',
       nextAgencyRequestAt: 0,
       lastAgencyAt: state.current.lastAgencyAt, nextWakeAt: state.current.nextWakeAt,
-      gameTurns: { date: state.current.gameTurnsToday?.date ?? '', ids: new Set(state.current.gameTurnsToday?.ids) },
+      gameMatches: new Map(state.current.gameMatches?.map(({ id, date }) => [id, date])),
       nextWakeMinutes: state.current.nextWakeMinutes, nextWakeMode: state.current.nextWakeMode,
       isleLookCalls: [...state.current.isleLookCalls],
       recordCache: new Map(),
@@ -492,7 +495,7 @@ export class FishbowlWorld implements World {
     if (!run) return;
     this.cancelDoorWake(run);
     run.stop.abort();
-    await Promise.allSettled([...run.jobs, run.manualWakeRetry, run.gameTurnsWrite]);
+    await Promise.allSettled([...run.jobs, run.manualWakeRetry, run.gameMatchesWrite]);
   }
 
   webUi(): WorldWebUiDecl {
@@ -660,6 +663,8 @@ export class FishbowlWorld implements World {
           const reasons = Array.isArray(turn.packet.reasons) ? turn.packet.reasons : [];
           const doorWake = turn.kind === 'agency' && reasons.includes('door');
           const doorGame = pendingDoor?.run;
+          const gameRef = (turn.kind === 'game' || turn.kind === 'door') && doorRunId(turn.packet.ref) ? turn.packet.ref : undefined;
+          const matchId = doorGame ?? gameRef;
           const competitionWake = doorWake || Boolean(doorGame);
           const urgent = competitionWake || turn.kind === 'game' || turn.kind === 'door' || turn.kind === 'build';
           const rulesVersion = turn.kind === 'agency' && record(turn.packet.isle) && typeof turn.packet.isle.static === 'string'
@@ -676,7 +681,7 @@ export class FishbowlWorld implements World {
           run.turns.set(turn.id, { ...turn, phoneThrough, doorGame, doorWake });
           run.recentTurns.unshift({
             id: turn.id, kind: turn.kind, receivedAt: Date.now(), deadline: turn.deadline,
-            deliveryKey, status: '待投递', wakeSource, competitionWake, doorChoicePending: Boolean(doorGame),
+            deliveryKey, status: '待投递', wakeSource, competitionWake, doorChoicePending: Boolean(doorGame), matchId,
             missedCount: missed?.length,
             missedMoves: missed?.slice(0, 4).flatMap((item) => record(item) && typeof item.move === 'string' && item.move.trim()
               ? [run.api.redact(item.move).slice(0, 120)] : []),
@@ -690,7 +695,7 @@ export class FishbowlWorld implements World {
             const quotaGuide = () => {
               const { full, limit, used } = gameUsage(run);
               return full ? '\n' + GAME_QUOTA_FULL
-                : turn.kind === 'agency' && limit !== null ? `\n今日游戏回合额度还剩 ${limit - used}；已经开始的比赛可以答完。` : '';
+                : turn.kind === 'agency' && limit !== null ? `\n今日还能报名 ${limit - used} 局游戏；已经开始的比赛可以答完。` : '';
             };
             const render = (guide = '', choiceRead = '') => signal.aborted || turn.deadline <= Date.now() ? null
               : (turn.kind === 'door'
@@ -1442,9 +1447,9 @@ export class FishbowlWorld implements World {
 
   private async saveSettings(run: Runtime, raw: unknown) {
     if (!record(raw)) return { ok: false, message: '设置格式无效。' };
-    const limit = raw.dailyGameTurns;
+    const limit = raw.dailyGameMatches;
     if (limit !== undefined && limit !== null && !(typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0)) {
-      return { ok: false, message: '游戏回合额度请填 0 或以上的整数，留空表示不限。' };
+      return { ok: false, message: '每日游戏局数请填 0 或以上的整数，留空表示不限。' };
     }
     try {
       await run.state.update((state) => {
@@ -1462,9 +1467,9 @@ export class FishbowlWorld implements World {
           ? Math.max(1, Math.min(60, Number(raw.phoneDigestMinutes))) : previous.phoneDigestMinutes ?? 5;
         const turnPrompt = run.api.redact(typeof raw.turnPrompt === 'string'
           ? [...raw.turnPrompt].slice(0, 4_000).join('') : previous.turnPrompt ?? '');
-        const dailyGameTurns = typeof limit === 'number' || limit === null ? limit : previous.dailyGameTurns;
+        const dailyGameMatches = typeof limit === 'number' || limit === null ? limit : previous.dailyGameMatches;
         return { ...state, settings: { autoWakeMinutes, manualWakeMinutes, jingyuPerDay, phoneNotifyMode, phoneDigestMinutes, turnPrompt,
-          ...(dailyGameTurns !== undefined ? { dailyGameTurns } : {}) } };
+          ...(dailyGameMatches !== undefined ? { dailyGameMatches } : {}) } };
       });
       const settings = run.state.current.settings;
       this.promptSettings = settings;

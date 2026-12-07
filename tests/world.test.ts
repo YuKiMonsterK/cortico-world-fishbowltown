@@ -1036,33 +1036,50 @@ describe('Fishbowl World', () => {
     expect(h.requests.some(({ url }) => url === BASE + 'agency' || url === BASE + 'isle/read')).toBe(false);
   });
 
-  it('counts delivered game turns once, refuses new enrollment without closing the turn, and preserves play', async () => {
-    const h = harness(turn('door'));
+  it('counts multiple delivered turns of the same match once and preserves play when new enrollment is blocked', async () => {
+    const door = turn('door');
+    Object.assign(door.packet, { ref: 'match-1' });
+    const h = harness(door);
     await h.world.start(h.host);
     await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
-    expect(await h.invoke('settings', 'saveSettings', [{ dailyGameTurns: 1 }])).toMatchObject({ ok: true });
+    expect(await h.invoke('settings', 'saveSettings', [{ dailyGameMatches: 1 }])).toMatchObject({ ok: true });
     const [{ type, meta }] = h.push.mock.calls[0];
     const delivered = { source: 'fishbowltown', type, meta } as EventEnvelope;
     h.world.onEventsSettled([delivered], 'delivered');
     h.world.onEventsSettled([delivered], 'delivered');
-    expect(await h.invoke('overview', 'status', [])).toMatchObject({ gameUsage: { used: 1, limit: 1, full: true } });
     const submit = h.world.tools()[0].handler;
-    expect(await submit({ turn_id: 'ot_synthetic', answer: '{"choice":"finish"}' }, call)).toContain('额度已满');
+    expect(await submit({ turn_id: 'ot_synthetic', answer: '{"choice":"finish"}' }, call)).toContain('局数已达上限');
+    const otherStep = turn('door');
+    otherStep.turn_id = 'ot_other_step';
+    Object.assign(otherStep.packet, { ref: 'match-1' });
+    await h.deliverNextTurn(otherStep);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(2));
+    const [nextEvent] = h.push.mock.calls[1];
+    h.world.onEventsSettled([{ source: 'fishbowltown', type: nextEvent.type, meta: nextEvent.meta } as EventEnvelope], 'delivered');
+    expect(await h.invoke('overview', 'status', [])).toMatchObject({ gameUsage: { used: 1, limit: 1, full: true } });
     const agency = turn();
     agency.turn_id = 'ot_new_signup';
     await h.deliverNextTurn(agency);
-    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(2));
-    expect(String(await h.push.mock.calls[1][0].render())).toContain('额度已满');
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(3));
+    expect(String(await h.push.mock.calls[2][0].render())).toContain('局数已达上限');
     for (const answer of ['{"action":"signup","game":"ddz"}', '{"action":"world","world":{"do":"door","spot":"s_test"}}']) {
       expect(await submit({ turn_id: agency.turn_id, answer }, call)).toMatchObject({ failed: true, text: expect.stringContaining('未交卷') });
     }
     expect(h.requests.some(({ url }) => url === BASE + 'turns/' + agency.turn_id)).toBe(false);
     expect(await submit({ turn_id: agency.turn_id, answer: '{"action":"none","world":{"do":"door_step","run":"match-1","choice":"continue"}}' }, call))
       .toContain('交卷成功');
+    const nextMatch = turn('door');
+    nextMatch.turn_id = 'ot_next_match';
+    Object.assign(nextMatch.packet, { ref: 'match-2' });
+    await h.deliverNextTurn(nextMatch);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(4));
+    const [matchEvent] = h.push.mock.calls[3];
+    h.world.onEventsSettled([{ source: 'fishbowltown', type: matchEvent.type, meta: matchEvent.meta } as EventEnvelope], 'delivered');
+    expect(await h.invoke('overview', 'status', [])).toMatchObject({ gameUsage: { used: 2, limit: 1, full: true } });
     await h.world.stop();
     const saved = new StateFile(scratchDir, CODE);
     await saved.load();
-    expect(saved.current.gameTurnsToday?.ids).toEqual(['ot_synthetic']);
+    expect(saved.current.gameMatches?.map(({ id }) => id)).toEqual(['match-1', 'match-2']);
   });
 
   it('reads town schedule settings and only sends validated changed fields', async () => {
@@ -1077,12 +1094,14 @@ describe('Fishbowl World', () => {
   });
 
   it.each([
-    { kind: 'game', pending: undefined, used: 1 },
-    { kind: 'activity', pending: undefined, used: 0 },
+    { kind: 'game', pending: undefined, ref: 'g_123', used: 1 },
+    { kind: 'door', pending: undefined, used: 0 },
+    { kind: 'activity', pending: undefined, ref: 'g_123', used: 0 },
     { kind: 'agency', pending: { do: 'door_step', run: 'match-1' }, used: 1 },
     { kind: 'agency', pending: '轮到你：{"run":"match-1","status":"lobby"}', used: 0 },
-  ])('counts a delivered $kind turn only when it is actionable gameplay ($used)', async ({ kind, pending, used }) => {
+  ])('counts a delivered $kind turn only when the match can be identified ($used)', async ({ kind, pending, ref, used }) => {
     const value = turn(kind);
+    if (ref !== undefined) Object.assign(value.packet, { ref });
     if (pending !== undefined) value.packet.messages[1].content = JSON.stringify({ 等你回: [pending] });
     const h = harness(value);
     await h.world.start(h.host);
