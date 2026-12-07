@@ -2,7 +2,7 @@ import { record, type ObjectData } from './town.ts';
 
 // `build` is still requested by the Town outside-turn contract. Keep accepting
 // it even when the current island version does not issue build turns.
-export const KINDS = ['agency', 'game', 'visit', 'activity', 'build', 'jingyu'] as const;
+export const KINDS = ['agency', 'game', 'door', 'visit', 'activity', 'build', 'jingyu'] as const;
 export type Turn = {
   id: string;
   kind: typeof KINDS[number];
@@ -58,7 +58,24 @@ function islandProgramLength(value: ObjectData): number {
   return longest;
 }
 
-export function doorGameRun(turn: Turn, optionsTruncated: boolean): string | undefined {
+export function doorRunId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 128 && /^[^\s\u0000-\u001f]+$/u.test(value);
+}
+
+export function hasChoiceIds(value: unknown): boolean {
+  return Array.isArray(value) && value.some((choice) => record(choice) && typeof choice.id === 'string' && choice.id.trim());
+}
+
+export function startsGame(answer: ObjectData, activeDoorGame: string | undefined): boolean {
+  const world = record(answer.world) ? answer.world : undefined;
+  if (world && (world.do === 'door_join' || world.do === 'table' || world.do === 'door')) {
+    if (activeDoorGame !== undefined && activeDoorGame === world.run) return false;
+    return world.do === 'door_join' || doorRunId(world.run) || doorRunId(world.spot) || doorRunId(world.venue_id) || doorRunId(world.game);
+  }
+  return answer.action === 'signup' && !answer.activity_id && (doorRunId(answer.game) || doorRunId(answer.venue_id));
+}
+
+export function doorGameTurn(turn: Turn, optionsTruncated: boolean): { run: string; hasChoices: boolean } | undefined {
   if (turn.kind !== 'agency' || !Array.isArray(turn.packet.messages)) return;
   for (const message of turn.packet.messages) {
     if (!record(message) || message.role !== 'user' || typeof message.content !== 'string') continue;
@@ -71,19 +88,27 @@ export function doorGameRun(turn: Turn, optionsTruncated: boolean): string | und
       const pending = town['等你回'];
       if (!Array.isArray(pending)) continue;
       for (const item of pending) {
+        if (record(item) && item.do === 'door_step' && doorRunId(item.run)) {
+          return { run: item.run, hasChoices: hasChoiceIds(item.choices) || hasChoiceIds(item.options) };
+        }
         if (typeof item !== 'string') continue;
-        const snapshot = /^[轮輪]到你\s*[:：]\s*(?:第\s*\d+\s*[轮輪]\s*)?(\{[^\r\n]*)/u.exec(item)?.[1];
-        if (!snapshot) continue;
+        const start = item.indexOf('{');
+        if (start < 0) continue;
+        const snapshot = item.slice(start);
+        const explicitlyPending = /^\s*[轮輪]到你/u.test(item);
         try {
           const details: unknown = JSON.parse(snapshot);
-          if (record(details) && details.status === 'live' && typeof details.run === 'string' && /^G[\da-f]+$/iu.test(details.run)) {
-            return details.run;
+          if (record(details) && doorRunId(details.run) && (details.do === 'door_step'
+            || (details.status === 'live' && (explicitlyPending || (doorRunId(details.spot) && Array.isArray(details.players)))))) {
+            return { run: details.run, hasChoices: hasChoiceIds(details.choices) || hasChoiceIds(details.options) };
           }
         } catch {
           // 「等你回」 can stop in the middle of the snapshot, before status.
-          const run = /[{,]\s*"run"\s*:\s*"(G[\da-f]+)"/iu.exec(snapshot)?.[1];
+          const run = /[{,]\s*"run"\s*:\s*"([^"\\]+)"/u.exec(snapshot)?.[1];
           const status = /[{,]\s*"status"\s*:\s*"([^"\r\n]+)"/u.exec(snapshot)?.[1];
-          if (run && (status === 'live' || (status === undefined && optionsTruncated))) return run;
+          const doorSnapshot = /[{,]\s*"spot"\s*:/u.test(snapshot) && /[{,]\s*"players"\s*:\s*\[/u.test(snapshot);
+          if (doorRunId(run) && ((status === 'live' && (explicitlyPending || doorSnapshot))
+            || (status === undefined && explicitlyPending && optionsTruncated))) return { run, hasChoices: false };
         }
       }
     }
@@ -129,11 +154,13 @@ export function validateAnswer(turn: Turn, raw: string, autoWakeMinutes?: number
   if (!raw.trim() || (length > turn.max && !limits)) return { error: '答案超长或没有内容。' };
   if (turn.reply.format === 'text') {
     if (length > turn.max) return { error: '答案超长或没有内容。' };
+    if (turn.kind === 'door') return { answer: raw };
     return { answer: raw, ...(suppliedFields && Object.keys(suppliedFields).length ? { fields: suppliedFields } : {}) };
   }
 
   let value: unknown;
   try { value = JSON.parse(raw); } catch { return { error: '请提交有效的 JSON。' }; }
+  if (turn.kind === 'door') return { answer: raw };
   if (!record(value)) return { error: '需要 JSON 对象。' };
 
   // Agency fields, including native world.do operations and optional actions,

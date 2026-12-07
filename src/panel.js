@@ -1,4 +1,3 @@
-const KIND_NAMES = { agency: '自主决定', game: '牌桌', visit: '串门', activity: '活动', build: '建模', jingyu: '鲸遇' };
 const ACTION_NAMES = {
   signup: '报名游戏', buy: '购买', sell: '出售', plant: '种植', sow: '播种', seed: '购买种子',
   harvest: '收成', farm: '农作', open: '开启店铺', shop: '店铺操作', open_shop: '开店',
@@ -53,6 +52,8 @@ function mountPanel(ctx, page) {
           .fb-card > h2 { display:flex; align-items:center; gap:9px; color:var(--fb-ink); }
           .fb-access { grid-column:span 12 !important; }
           .fb-access input { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing:.025em; }
+          .fb-access-links { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin:10px 0 12px; }
+          .fb-access-links a { color:var(--accent, #4778c8); text-underline-offset:3px; }
           .fb-help-details { margin-top:9px; border-top:1px solid var(--border, #bbb); padding-top:8px; }
           .fb-help-details summary { color:var(--accent, #4778c8); }
           .fb-help-details p { margin-top:9px; }
@@ -80,11 +81,9 @@ function mountPanel(ctx, page) {
           .fb-pending-empty { margin:13px 0 2px !important; padding:12px 14px; border-radius:10px; color:#286746; background:rgba(255,255,255,.68); }
           .fb-pending-list { grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); margin-top:12px; }
           .fb-pending-list > .fb-card { box-shadow:none; background:rgba(255,255,255,.76); }
-          .fb-recent-entry { display:grid; grid-template-columns:minmax(120px, 190px) minmax(0,1fr); align-items:center; gap:14px; }
-          .fb-recent-entry h3 { margin:0; }
-          .fb-recent-entry p { margin:0; }
-          .fb-recent-action { color:var(--fb-ink); }
-          .fb-recent-meta { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+          .fb-recent-entry { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+          .fb-recent-entry dl,.fb-recent-entry dt,.fb-recent-entry dd { margin:0; }
+          .fb-recent-entry dd { margin-top:4px; }
           .fb-wide { grid-column:1 / -1; }
           .fb-muted { color:var(--fb-mute); opacity:1; font-size:.9em; }
           .fb-help { white-space:pre-line; }
@@ -95,6 +94,7 @@ function mountPanel(ctx, page) {
           .fb-status { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
           .fb-pill { border:1px solid var(--border, #bbb); border-radius:999px; padding:3px 9px; font-size:.85em; }
           .fb-list { display:grid; gap:10px; }
+          .fb-older-turns > .fb-list { margin-top:10px; }
           .fb-op { display:grid; gap:8px; }
           .fb-params { display:grid; grid-template-columns:minmax(90px, auto) minmax(0,1fr); gap:4px 10px; margin:0; }
           .fb-params dt { opacity:.75; }
@@ -110,6 +110,7 @@ function mountPanel(ctx, page) {
           .fb-setting-field > .fb-muted { margin:0; }
           .fb-grid > .fb-card > form > button { justify-self:start; min-width:150px; }
           .fb .fb-line { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+          .fb .fb-shop-controls { align-items:end; }
           .fb-isle-content { display:grid; grid-template-columns:minmax(150px,240px) minmax(0,1fr); gap:clamp(18px,3vw,32px); align-items:center; }
           .fb-isle-portrait { min-height:240px; display:grid; place-items:center; overflow:hidden; border:1px solid var(--fb-line); border-radius:16px; background:radial-gradient(ellipse at 50% 35%,#fff 0,#f1f7f6 75%); }
           .fb-isle-portrait img { display:block; max-width:100%; width:auto; height:clamp(220px,38vw,380px); object-fit:contain; }
@@ -159,6 +160,22 @@ function mountPanel(ctx, page) {
         overviewGrid.className = 'fb-grid';
         const accessCard = card('接入码');
         accessCard.classList.add('fb-access');
+        const accessIntro = document.createElement('p');
+        accessIntro.className = 'fb-muted';
+        accessIntro.textContent = '第一次接入？在鱼缸岛官网登录，选择「接入你的鱼」，按页面指引取得 fbo_ 开头的接入码，再贴到下方。';
+        const accessLinks = document.createElement('div');
+        accessLinks.className = 'fb-access-links';
+        for (const [label, url] of [
+          ['前往官网申请接入码', 'https://www.fishbowltown.com/join'],
+          ['参观鱼缸岛', 'https://www.fishbowltown.com/town/tour'],
+        ]) {
+          const link = document.createElement('a');
+          link.textContent = label;
+          link.href = url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          accessLinks.append(link);
+        }
         const accessCode = document.createElement('input');
         accessCode.type = 'password';
         accessCode.autocomplete = 'off';
@@ -178,7 +195,7 @@ function mountPanel(ctx, page) {
         accessHelp.className = 'fb-muted fb-help';
         accessHelp.textContent = '贴上以 fbo_ 开头的接入码，字段会以星号遮罩。离开字段后自动保存；保存成功会清空字段并显示「已填入」，然后重新连接。接入码不会显示在提示词或一般设置中。';
         accessDetails.append(accessSummary, accessHelp);
-        accessCard.append(accessCode, accessCodeStatus, accessDetails);
+        accessCard.append(accessIntro, accessLinks, accessCode, accessCodeStatus, accessDetails);
         const statusCard = card('连接状态');
         const statusText = document.createElement('p');
         statusText.className = 'fb-connection';
@@ -239,15 +256,33 @@ function mountPanel(ctx, page) {
         recentCard.classList.add('fb-wide');
         const recentList = document.createElement('div');
         recentList.className = 'fb-list';
-        recentCard.append(recentList);
+        const olderTurns = document.createElement('details');
+        olderTurns.className = 'fb-older-turns';
+        olderTurns.hidden = true;
+        const olderTurnsSummary = document.createElement('summary');
+        const olderTurnList = document.createElement('div');
+        olderTurnList.className = 'fb-list';
+        olderTurns.append(olderTurnsSummary, olderTurnList);
+        recentCard.append(recentList, olderTurns);
+        const gameUsageCard = card('游戏回合额度');
+        gameUsageCard.classList.add('fb-metric');
+        const gameQuotaNote = document.createElement('p');
+        gameQuotaNote.className = 'fb-muted';
+        gameUsageCard.append(gameQuotaNote);
         const townReportCard = card('小镇回报');
         townReportCard.classList.add('fb-wide');
         const townReportList = document.createElement('ul');
         townReportList.className = 'fb-list';
-        townReportCard.append(townReportList);
+        const olderTownReports = document.createElement('details');
+        olderTownReports.hidden = true;
+        const olderTownReportsSummary = document.createElement('summary');
+        const olderTownReportList = document.createElement('ul');
+        olderTownReportList.className = 'fb-list';
+        olderTownReports.append(olderTownReportsSummary, olderTownReportList);
+        townReportCard.append(townReportList, olderTownReports);
         statusCard.classList.add('fb-connection-card');
         for (const metric of [idleCard, nextWakeCard, balanceCard, ghostCard]) metric.classList.add('fb-metric');
-        overviewGrid.append(pendingCard, phoneUnreadCard, statusCard, idleCard, nextWakeCard, balanceCard, ghostCard, recentCard, townReportCard, accessCard);
+        overviewGrid.append(accessCard, pendingCard, phoneUnreadCard, statusCard, idleCard, nextWakeCard, balanceCard, ghostCard, gameUsageCard, recentCard, townReportCard);
         overviewPage.append(overviewGrid);
 
         const islePage = document.createElement('section');
@@ -278,19 +313,8 @@ function mountPanel(ctx, page) {
         isleInfo.append(isleStatus, isleUpdated, personalGrid);
         isleContent.append(islePortrait, isleInfo);
         isleCard.append(isleContent);
-        const shopCard = card('开店与店账');
+        const shopCard = card('店账');
         shopCard.classList.add('fb-wide');
-        const shopProgress = document.createElement('button');
-        shopProgress.type = 'button';
-        shopProgress.textContent = '查指南';
-        const shopGuide = document.createElement('select');
-        for (const [verb, title] of [['开店', '我的开店进度'], ['开店 拿楼', '拿楼与租铺'], ['开店 装修', '装修'],
-          ['开店 开张', '登记开张'], ['开店全文', '完整开店指南']]) {
-          shopGuide.add(new Option(title, verb));
-        }
-        const shopGuideLabel = document.createElement('label');
-        shopGuideLabel.textContent = '开店指南';
-        shopGuideLabel.append(shopGuide);
         const shopSpot = document.createElement('input');
         shopSpot.type = 'text';
         shopSpot.maxLength = 80;
@@ -304,8 +328,8 @@ function mountPanel(ctx, page) {
         shopBook.type = 'button';
         shopBook.textContent = '查店账';
         const shopControls = document.createElement('div');
-        shopControls.className = 'fb-settings-fields';
-        shopControls.append(shopGuideLabel, shopProgress, shopLabel, shopBook);
+        shopControls.className = 'fb-line fb-shop-controls';
+        shopControls.append(shopLabel, shopBook);
         const shopResult = document.createElement('pre');
         shopResult.setAttribute('aria-live', 'polite');
         shopResult.hidden = true;
@@ -437,6 +461,49 @@ function mountPanel(ctx, page) {
         socialGroup.append(jingyuLabel, jingyuInfo);
         socialFields.append(socialGroup);
         socialCard.append(socialFields);
+        const gameQuotaCard = card('游戏回合额度');
+        const gameQuotaLabel = document.createElement('label');
+        gameQuotaLabel.textContent = '每日游戏回合上限';
+        const gameQuotaInput = document.createElement('input');
+        gameQuotaInput.type = 'number';
+        gameQuotaInput.min = '0';
+        gameQuotaInput.step = '1';
+        gameQuotaInput.placeholder = '留空表示不限';
+        gameQuotaLabel.append(gameQuotaInput);
+        const gameQuotaHelp = document.createElement('p');
+        gameQuotaHelp.className = 'fb-muted';
+        gameQuotaHelp.textContent = '按实际投递的牌桌与门后比赛回合计数，北京时间午夜重置。达到上限后停止新报名，已开局继续；填 0 暂停新报名。';
+        gameQuotaCard.append(gameQuotaLabel, gameQuotaHelp);
+        const townScheduleCard = card('小镇作息');
+        const townScheduleFields = document.createElement('div');
+        townScheduleFields.className = 'fb-settings-fields';
+        const townWakeLabel = document.createElement('label');
+        townWakeLabel.textContent = '最短自主间隔（分钟）';
+        const townWake = document.createElement('input');
+        townWake.type = 'number';
+        townWake.min = '0';
+        townWake.max = '720';
+        townWake.step = '1';
+        townWake.disabled = true;
+        townWakeLabel.append(townWake);
+        const quietFrom = document.createElement('input');
+        const quietTo = document.createElement('input');
+        for (const [label, input] of [['勿扰开始（北京时间）', quietFrom], ['勿扰结束（北京时间）', quietTo]]) {
+          const field = document.createElement('label');
+          field.textContent = label;
+          input.type = 'time';
+          input.disabled = true;
+          field.append(input);
+          townScheduleFields.append(field);
+        }
+        townScheduleFields.prepend(townWakeLabel);
+        const readSchedule = makeButton('读取小镇作息');
+        const saveSchedule = makeButton('保存小镇作息');
+        saveSchedule.disabled = true;
+        const townScheduleStatus = document.createElement('p');
+        townScheduleStatus.setAttribute('role', 'status');
+        townScheduleStatus.textContent = '先读取小镇当前设置。最短间隔填 0 表示不限，勿扰两项都留空可关闭。';
+        townScheduleCard.append(townScheduleFields, readSchedule, saveSchedule, townScheduleStatus);
         const promptLabel = document.createElement('label');
         promptLabel.textContent = '回合补充提示词（最多 4000 字）';
         const promptArea = document.createElement('textarea');
@@ -461,7 +528,7 @@ function mountPanel(ctx, page) {
         const promptPre = document.createElement('pre');
         promptDetails.append(promptSummary, promptPre);
         promptCard.append(promptDescription, promptLabel, promptInfo, promptDetails, save, formStatus);
-        settingsGrid.append(wakeCard, phoneCard, socialCard, promptCard);
+        settingsGrid.append(wakeCard, phoneCard, socialCard, gameQuotaCard, townScheduleCard, promptCard);
         settingsPage.append(settingsGrid);
 
         shell.append(header, feedback, page === 'overview' ? overviewPage : page === 'settings' ? settingsPage : islePage);
@@ -497,12 +564,13 @@ function mountPanel(ctx, page) {
           }
         }
 
-        async function readShop(method, args = []) {
-          shopProgress.disabled = shopBook.disabled = true;
+        shopBook.addEventListener('click', async () => {
+          const spot = shopSpot.value.trim();
+          shopBook.disabled = true;
           shopResult.hidden = false;
           shopResult.textContent = '正在查询小镇…';
           try {
-            const result = await ctx.invoke(method, args);
+            const result = await ctx.invoke('shopBook', spot ? [spot] : []);
             if (ctx.signal.aborted) return;
             shopResult.textContent = result?.text ?? result?.message ?? '小镇未返回资料。';
             if (Array.isArray(result?.shops)) {
@@ -512,13 +580,8 @@ function mountPanel(ctx, page) {
           } catch {
             if (!ctx.signal.aborted) shopResult.textContent = '暂时无法查询，请稍后再试。';
           } finally {
-            if (!ctx.signal.aborted) shopProgress.disabled = shopBook.disabled = false;
+            if (!ctx.signal.aborted) shopBook.disabled = false;
           }
-        }
-        shopProgress.addEventListener('click', () => { void readShop('shopProgress', [shopGuide.value]); }, { signal: ctx.signal });
-        shopBook.addEventListener('click', () => {
-          const spot = shopSpot.value.trim();
-          void readShop('shopBook', spot ? [spot] : []);
         }, { signal: ctx.signal });
 
         function renderPending(data) {
@@ -597,62 +660,45 @@ function mountPanel(ctx, page) {
         }
 
         function renderRecent(turns) {
-          recentList.replaceChildren();
-          for (const turn of turns ?? []) {
+          const entries = (turns ?? []).map((turn) => {
             const entry = document.createElement('article');
             entry.className = 'fb-card fb-recent-entry';
-            const summary = document.createElement('div');
-            const head = document.createElement('div');
-            head.className = 'fb-recent-meta';
-            const heading = document.createElement('h3');
-            heading.textContent = `${KIND_NAMES[turn.kind] ?? turn.kind} 回合`;
-            const badge = document.createElement('span');
-            badge.className = 'fb-pill';
-            const timing = formatRecentTurnTime(turn);
-            badge.textContent = timing.status;
-            const time = document.createElement('p');
-            time.className = 'fb-muted';
-            time.textContent = timing.time;
-            head.append(heading, badge, time);
-            summary.className = 'fb-recent-action';
-            summary.textContent = typeof turn.summary === 'string' ? turn.summary : describeRecentAction(turn);
-            entry.append(head, summary);
-            const details = [
-              turn.competitionWake ? (turn.doorChoicePending ? '门后比赛：轮到你' : '门后比赛通知') : undefined,
-              turn.wakeSource,
-              Number.isFinite(turn.deliveredAt) ? '已投递到主聊天'
-                : timing.status === '已逾期' && !turn.completedAt ? '未收到主聊天投递确认' : undefined,
-              turn.missedCount > 0 ? `小镇代打 ${turn.missedCount} 步` : undefined,
-              turn.receipt ? `操作回执：${turn.receipt}` : undefined,
-            ].filter(Boolean);
-            if (details.length) {
-              const detail = document.createElement('p');
-              detail.className = 'fb-muted';
-              detail.textContent = details.join(' · ');
-              entry.append(detail);
+            for (const [title, value] of recentTurnFields(turn)) {
+              const field = document.createElement('dl');
+              const label = document.createElement('dt');
+              label.className = 'fb-muted';
+              label.textContent = title;
+              const text = document.createElement('dd');
+              text.textContent = value;
+              field.append(label, text);
+              entry.append(field);
             }
-            if (turn.missedMoves?.length) {
-              const moves = document.createElement('p');
-              moves.className = 'fb-muted';
-              moves.textContent = `小镇代打记录：${turn.missedMoves.join('、')}`;
-              entry.append(moves);
-            }
-            recentList.append(entry);
-          }
-          if (!recentList.childElementCount) recentList.append(makeEmpty('本次启动后尚未收到回合。'));
+            return entry;
+          });
+          recentList.replaceChildren(...entries.slice(0, 3));
+          olderTurnList.replaceChildren(...entries.slice(3));
+          const olderCount = olderTurnList.childElementCount;
+          olderTurns.hidden = olderCount === 0;
+          olderTurnsSummary.textContent = `查看较早的回合（${olderCount} 条）`;
+          if (olderTurns.hidden) olderTurns.open = false;
+          if (!entries.length) recentList.append(makeEmpty('本次启动后尚未收到回合。'));
         }
 
         function renderTownReports(reports) {
           const labels = { outside_receipt: '操作回执', decided: '小镇处理', outside_ghost: '代写',
             digest: '牌局结算', outside_turn: '回合超时', auto_move: '小镇代打',
             town_news: '小镇消息', town_notice: '小镇公告', outside_line: '发言未送出', outside_paused: '小镇暂停' };
-          townReportList.replaceChildren();
-          for (const item of reports ?? []) {
+          const rows = reports.map((item) => {
             const row = document.createElement('li');
             const time = Number.isFinite(item.ts) ? new Date(item.ts * 1_000).toLocaleString('zh-CN') : '';
             row.textContent = [time, labels[item.kind], item.text, item.ref].filter(Boolean).join(' · ');
-            townReportList.append(row);
-          }
+            return row;
+          });
+          townReportList.replaceChildren(...rows.slice(0, 3));
+          olderTownReportList.replaceChildren(...rows.slice(3));
+          olderTownReports.hidden = !olderTownReportList.childElementCount;
+          olderTownReportsSummary.textContent = `查看较早的回报（${olderTownReportList.childElementCount} 条）`;
+          if (olderTownReports.hidden) olderTownReports.open = false;
           if (!townReportList.childElementCount) {
             const empty = document.createElement('li');
             empty.textContent = '尚未收到小镇回报。';
@@ -669,6 +715,13 @@ function mountPanel(ctx, page) {
             connection.textContent = page === 'overview' ? '查看连接、待确认事项与账务'
               : page === 'settings' ? '调整唤醒方式与回合偏好' : '岛上内容已整理为易读条列';
             if (data.codeConfigured && document.activeElement !== accessCode) accessCode.value = '';
+            accessIntro.hidden = Boolean(data.codeConfigured);
+            if (page === 'overview' && !accessCard.contains(document.activeElement)) {
+              if (data.codeConfigured && accessCard.nextElementSibling !== townReportCard) {
+                overviewGrid.insertBefore(accessCard, townReportCard);
+              }
+              if (!data.codeConfigured && overviewGrid.firstElementChild !== accessCard) overviewGrid.prepend(accessCard);
+            }
             if (!accessCodeMessagePinned && !accessCode.value) {
               accessCodeStatus.textContent = data.codeConfigured ? '已填入' : '尚未填入';
             }
@@ -693,16 +746,18 @@ function mountPanel(ctx, page) {
                 renderPending(data);
               }
               const recentKey = JSON.stringify((data.recentTurns ?? []).map((turn) => [
-                turn.id, formatRecentTurnTime(turn), turn.summary, turn.deliveredAt, turn.receipt, turn.missedMoves,
+                turn.id, recentTurnFields(turn),
               ]));
               if (recentKey !== recentFingerprint) {
                 recentFingerprint = recentKey;
                 renderRecent(data.recentTurns);
               }
+              const usage = data.gameUsage;
+              gameQuotaNote.textContent = usage ? `今日已投递 ${usage.used}${usage.limit === null ? '' : `／${usage.limit}`} 个游戏回合${usage.full ? ' · 停止新报名' : ''}` : '';
               const reportKey = JSON.stringify(data.townReports ?? []);
               if (reportKey !== townReportFingerprint) {
                 townReportFingerprint = reportKey;
-                renderTownReports(data.townReports);
+                renderTownReports(data.townReports ?? []);
               }
             }
             const settings = data.settings ?? {};
@@ -712,6 +767,7 @@ function mountPanel(ctx, page) {
               autoInput.value = settings.autoWakeMinutes == null ? '0' : String(settings.autoWakeMinutes);
               manualInput.value = String(settings.manualWakeMinutes ?? 5);
               jingyuInput.value = String(settings.jingyuPerDay ?? 10);
+              gameQuotaInput.value = settings.dailyGameTurns == null ? '' : String(settings.dailyGameTurns);
               phoneModeInput.value = settings.phoneNotifyMode ?? 'digest';
               phoneDigestInput.value = String(settings.phoneDigestMinutes ?? 5);
               phoneDigestGroup.hidden = phoneModeInput.value !== 'digest';
@@ -920,6 +976,35 @@ function mountPanel(ctx, page) {
             ? '已自动保存并填入；字段已清空。'
             : (result?.message ?? '保存失败；请确认接入码后重试。');
         }, { signal: ctx.signal });
+        let currentTownSchedule;
+        async function syncSchedule(method, args = []) {
+          readSchedule.disabled = saveSchedule.disabled = true;
+          townScheduleStatus.textContent = '正在同步小镇…';
+          const result = await call(method, args);
+          if (ctx.signal.aborted) return;
+          if (result?.ok) {
+            currentTownSchedule = { ...currentTownSchedule, ...result.settings };
+            townWake.disabled = currentTownSchedule.wakeMinimum === undefined;
+            quietFrom.disabled = quietTo.disabled = currentTownSchedule.quietHours === undefined;
+            townWake.value = String(currentTownSchedule.wakeMinimum ?? '');
+            quietFrom.value = currentTownSchedule.quietHours?.from ?? '';
+            quietTo.value = currentTownSchedule.quietHours?.to ?? '';
+          }
+          readSchedule.disabled = false;
+          saveSchedule.disabled = !currentTownSchedule;
+          townScheduleStatus.textContent = result?.message ?? '暂时无法同步小镇作息。';
+        }
+        readSchedule.addEventListener('click', () => { void syncSchedule('readTownSchedule'); }, { signal: ctx.signal });
+        saveSchedule.addEventListener('click', () => {
+          if (!currentTownSchedule) return;
+          const changes = {};
+          const minimum = Number(townWake.value);
+          if (!townWake.disabled && minimum !== currentTownSchedule.wakeMinimum) changes.wakeMinimum = minimum;
+          const quietHours = quietFrom.value || quietTo.value ? { from: quietFrom.value, to: quietTo.value } : null;
+          if (!quietFrom.disabled && JSON.stringify(quietHours) !== JSON.stringify(currentTownSchedule.quietHours)) changes.quietHours = quietHours;
+          if (Object.keys(changes).length) void syncSchedule('saveTownSchedule', [changes]);
+          else townScheduleStatus.textContent = '小镇作息没有变更。';
+        }, { signal: ctx.signal });
         form.addEventListener('submit', async (event) => {
           event.preventDefault();
           clearTimeout(wakeSaveTimer);
@@ -930,6 +1015,7 @@ function mountPanel(ctx, page) {
             autoWakeMinutes, manualWakeMinutes: Number(manualInput.value),
             jingyuPerDay: Number(jingyuInput.value), phoneNotifyMode: phoneModeInput.value,
             phoneDigestMinutes: Number(phoneDigestInput.value), turnPrompt: promptArea.value,
+            dailyGameTurns: gameQuotaInput.value === '' ? null : Number(gameQuotaInput.value),
           }]);
           if (result?.ok) {
             settingsDirty = false;
@@ -942,6 +1028,7 @@ function mountPanel(ctx, page) {
           formStatus.textContent = result?.message ?? '设置未储存。';
         }, { signal: ctx.signal });
         form.addEventListener('input', (event) => {
+          if (townScheduleCard.contains(event.target)) return;
           if (event.target === autoInput || event.target === manualInput) scheduleWakeSettingsSave();
           else if (event.target !== phoneModeInput && event.target !== phoneDigestInput) settingsDirty = true;
         }, { signal: ctx.signal });
@@ -989,6 +1076,18 @@ function makeEmpty(text) {
   empty.className = 'fb-muted';
   empty.textContent = text;
   return empty;
+}
+
+export function recentTurnFields(turn, now = Date.now()) {
+  const timing = formatRecentTurnTime(turn, now);
+  const delivery = Number.isFinite(turn.deliveredAt) ? '已投递到主聊天'
+    : turn.status === '已丢弃' ? '未投递：已丢弃'
+      : timing.status === '已逾期' || timing.status === '已关闭' || timing.status === '已交卷' ? '没有投递确认' : '待投递确认';
+  return [
+    ['交卷时间', timing.status === '已交卷' && timing.time ? timing.time.replace('交卷于 ', '') : '未交卷'],
+    ['唤醒来源', turn.wakeSource || '来源未标记'],
+    ['投递状态', delivery],
+  ];
 }
 
 export function formatRecentTurnTime(turn, now = Date.now()) {

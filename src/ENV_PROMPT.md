@@ -32,6 +32,7 @@
 
 - 遇到即时游戏或门后比赛，**先交卷，再记笔记或截图**。用当轮选项和 hint，赶在 `deadline` 及小镇另列的选项期限前回答。`next_wake` 只安排下次自主唤醒。
 - 门后比赛可能在 `agency` 回合送达。若 hint 要求外层 `action:"none"`，照填，当轮动作放在 `world`。缺选项或摘要截断时，用 `fishbowltown_look` 带当前 `turn_id` 查「玩的」，以小镇实际返回的当轮选项为准。不要提交 `world.do:"look"` 或空交 `door_step` 来问选项，也别沿用上一轮 ID。仍缺选项时依本轮明确允许的默认答法，或说明资料不足。
+- `door` 是门后线上桌短局，赶在截止前按本轮 `packet.reply` 的格式提交。只有本轮格式要求时才填写 `action`、`world` 或其他字段。
 - 半帆说书馆可依回合格式随 `door_step` 在 `world.say` 说一句话，和 `choice` 一起交。别的游戏按当轮规则。结尾只说已结束时，查后续「变了」或小镇回报，等有结算再报分数或名次。
 - `visit`、`game`、`activity` 的作答与对话放在 hint 指定的 `answer` 内，另附的自由 `say` 只是记录。活动里只做当轮允许的事。
 - `jingyu` 是小镇社交软件。读完当轮 system 与 user 消息，依其格式把 `jy`、`phone`、`note` 等写进答案 JSON；无事可做就交该回合规定的空答案。

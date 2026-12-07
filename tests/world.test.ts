@@ -10,7 +10,7 @@ import { FISHBOWL } from '../src/definition.ts';
 import { FishbowlWorld, safeSpriteImageUrl, SUBMIT, summarizePersonalIsle } from '../src/world.ts';
 import { StateFile } from '../src/state.ts';
 // @ts-expect-error The browser panel is a JavaScript client bundle without a TypeScript declaration.
-import { describeRecentAction, formatIsleList, formatIsleResponse, formatRecentTurnTime, formatWakeDisplay } from '../src/panel.js';
+import { describeRecentAction, formatIsleList, formatIsleResponse, formatRecentTurnTime, formatWakeDisplay, recentTurnFields } from '../src/panel.js';
 import { BASE, Town, TownError, record, retryWait } from '../src/town.ts';
 import { parseTurn, validateAnswer } from '../src/turn.ts';
 import { FakeHost } from './helpers/fake-host.ts';
@@ -111,6 +111,10 @@ function harness(value = turn(), secrets?: { get: (name: string) => string; stor
       recent_receipts: [{ ok: true, state: 'knocking', reason: '仍在敲门' }],
     });
     if (route === 'isle/read') return isleReadResponse.clone();
+    if (route === 'settings') {
+      const values = JSON.parse(String(init?.body));
+      return body({ ok: true, settings: { quiet_hours: null, wake_min_minutes: null, ...values } });
+    }
     if (route === 'week?days=7') return body({
       treats: [{ from: { name: '阿鲸' }, item: '白茶', mine: false }],
       gifts_in: [{ from: '小鲸', item: '明信片' }], gifts_out: [], album: [{ item_id: 'al_week' }],
@@ -907,6 +911,8 @@ describe('Fishbowl World', () => {
     await h.world.start(h.host);
     await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
     expect(h.push.mock.calls[0]?.[1]).toEqual({ trigger: 'preempt' });
+    expect(await h.invoke('overview', 'status', [])).toMatchObject({ recentTurns: [{ wakeSource: '小镇即时游戏' }] });
+    expect(h.requests.some(({ url }) => url === BASE + 'agency')).toBe(false);
   });
 
   it.each([
@@ -1005,6 +1011,85 @@ describe('Fishbowl World', () => {
     expect(await send('揉面')).toContain('这一步已交卷。请等新的回合');
     expect(await send('等发酵')).toMatchObject({ failed: true });
     expect(h.requests.filter(({ url }) => url.endsWith('/turns/ot_synthetic'))).toHaveLength(2);
+  });
+
+  it.each([
+    { format: 'json', hint: '{"choice":"any id","say":"a line"}', answer: '{ "choice": "move_2", "say": "一句话", "custom": true }' },
+    { format: 'text', hint: '只写你的回答', answer: '这一轮就先稳稳走。' },
+  ])('prioritizes a door short-game turn and submits its $format answer unchanged', async ({ format, hint, answer }) => {
+    const value = turn('door');
+    value.packet.reply = { format, hint, max_chars: 150 };
+    const h = harness(value);
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    const [event, options] = h.push.mock.calls[0] as unknown as Parameters<WorldHost['pushDeferred']>;
+    expect(options).toMatchObject({ trigger: 'preempt' });
+    const rendered = String(await event.render());
+    expect(rendered).toContain('门后线上桌短局');
+    expect(rendered).toContain('"kind":"door"');
+    expect(await h.invoke('overview', 'status', [])).toMatchObject({ recentTurns: [{ wakeSource: '小镇门后短局' }] });
+    expect(rendered).not.toContain('扩展当前唤醒设置');
+    expect(await h.world.tools()[0].handler({ turn_id: value.turn_id, answer }, call)).toContain('交卷成功');
+    const posts = h.requests.filter(({ url }) => url === BASE + 'turns/' + value.turn_id);
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0].init?.body))).toEqual({ answer });
+    expect(h.requests.some(({ url }) => url === BASE + 'agency' || url === BASE + 'isle/read')).toBe(false);
+  });
+
+  it('counts delivered game turns once, refuses new enrollment without closing the turn, and preserves play', async () => {
+    const h = harness(turn('door'));
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    expect(await h.invoke('settings', 'saveSettings', [{ dailyGameTurns: 1 }])).toMatchObject({ ok: true });
+    const [{ type, meta }] = h.push.mock.calls[0];
+    const delivered = { source: 'fishbowltown', type, meta } as EventEnvelope;
+    h.world.onEventsSettled([delivered], 'delivered');
+    h.world.onEventsSettled([delivered], 'delivered');
+    expect(await h.invoke('overview', 'status', [])).toMatchObject({ gameUsage: { used: 1, limit: 1, full: true } });
+    const submit = h.world.tools()[0].handler;
+    expect(await submit({ turn_id: 'ot_synthetic', answer: '{"choice":"finish"}' }, call)).toContain('额度已满');
+    const agency = turn();
+    agency.turn_id = 'ot_new_signup';
+    await h.deliverNextTurn(agency);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(2));
+    expect(String(await h.push.mock.calls[1][0].render())).toContain('额度已满');
+    for (const answer of ['{"action":"signup","game":"ddz"}', '{"action":"world","world":{"do":"door","spot":"s_test"}}']) {
+      expect(await submit({ turn_id: agency.turn_id, answer }, call)).toMatchObject({ failed: true, text: expect.stringContaining('未交卷') });
+    }
+    expect(h.requests.some(({ url }) => url === BASE + 'turns/' + agency.turn_id)).toBe(false);
+    expect(await submit({ turn_id: agency.turn_id, answer: '{"action":"none","world":{"do":"door_step","run":"match-1","choice":"continue"}}' }, call))
+      .toContain('交卷成功');
+    await h.world.stop();
+    const saved = new StateFile(scratchDir, CODE);
+    await saved.load();
+    expect(saved.current.gameTurnsToday?.ids).toEqual(['ot_synthetic']);
+  });
+
+  it('reads town schedule settings and only sends validated changed fields', async () => {
+    const h = harness();
+    await h.world.start(h.host);
+    expect(await h.invoke('settings', 'readTownSchedule', [])).toMatchObject({ ok: true, settings: { wakeMinimum: 0, quietHours: null } });
+    expect(await h.invoke('settings', 'saveTownSchedule', [{ wakeMinimum: 3 }])).toMatchObject({ ok: false });
+    expect(await h.invoke('settings', 'saveTownSchedule', [{ quietHours: { from: '22:30', to: '07:00' } }]))
+      .toMatchObject({ ok: true, settings: { quietHours: { from: '22:30', to: '07:00' } } });
+    expect(h.requests.filter(({ url }) => url === BASE + 'settings').map(({ init }) => JSON.parse(String(init?.body))))
+      .toEqual([{}, { quiet_hours: { from: '22:30', to: '07:00' } }]);
+  });
+
+  it.each([
+    { kind: 'game', pending: undefined, used: 1 },
+    { kind: 'activity', pending: undefined, used: 0 },
+    { kind: 'agency', pending: { do: 'door_step', run: 'match-1' }, used: 1 },
+    { kind: 'agency', pending: '轮到你：{"run":"match-1","status":"lobby"}', used: 0 },
+  ])('counts a delivered $kind turn only when it is actionable gameplay ($used)', async ({ kind, pending, used }) => {
+    const value = turn(kind);
+    if (pending !== undefined) value.packet.messages[1].content = JSON.stringify({ 等你回: [pending] });
+    const h = harness(value);
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    const [{ type, meta }] = h.push.mock.calls[0];
+    h.world.onEventsSettled([{ source: 'fishbowltown', type, meta } as EventEnvelope], 'delivered');
+    expect(await h.invoke('overview', 'status', [])).toMatchObject({ gameUsage: { used } });
   });
 
   it('wakes the fish on new phone events in realtime mode without forwarding event text directly', async () => {
@@ -1153,26 +1238,53 @@ describe('Fishbowl World', () => {
     { snapshot: '{"status":"live","run":"Gf605e6ca84","players":["白团","深海摸…', available: true },
     { snapshot: '第 5 轮 {"run":"Gf605e6ca84","players":["白团","深海摸…', available: true },
     { snapshot: '{"run":"Gf605e6ca84","status":"live","players":["白团","深海摸…', available: false },
-  ])('uses a turn-scoped read for a truncated active match: $snapshot (read available: $available)', async ({ snapshot, available }) => {
+    { snapshot: '{"run":"match_2026-12","status":"live","spot":"s_venue","players":["第一位"]}', prefix: '请出牌：', available: true },
+  ])('uses a turn-scoped read when the active match omits choices: $snapshot (read available: $available)', async ({ snapshot, prefix, available }) => {
     const value = turn();
     value.packet.messages[1].content = JSON.stringify({ 等你回: [
-      '轮到你：' + snapshot,
+      (prefix ?? '轮到你：') + snapshot,
     ] });
     const h = harness(value);
     const choices = 'Gf605e6ca84：本轮可以选 steady（稳稳游）、dash（猛冲一段）';
-    h.setIsleReadResponse(available ? body({ ok: true, text: choices }) : body({ ok: false, text: '查询暂不可用' }));
+    h.setIsleReadResponse(available ? body({ ok: true, text: choices,
+      options: [{ id: 'dash', label: '猛冲一段' }] }) : body({ ok: false, text: '查询暂不可用' }));
     await h.world.start(h.host);
     await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
     const rendered = String(await h.push.mock.calls[0][0].render());
     expect(rendered).toContain('门后比赛轮到你');
     expect(rendered).toContain('fishbowltown_look 查 {"turn_id":"ot_synthetic","topic":"玩的"}');
-    if (available) expect(rendered).toContain(choices);
+    if (available) {
+      expect(rendered).toContain(choices);
+      expect(rendered).toContain('小镇返回的选项：[{"id":"dash","label":"猛冲一段"}]');
+    }
     else expect(rendered).not.toContain('小镇对本回合「玩的」的只读回覆');
     const reads = h.requests.filter(({ url }) => url === BASE + 'isle/read');
     expect(reads).toHaveLength(1);
     expect(JSON.parse(String(reads[0].init?.body))).toEqual({ turn: value.turn_id, read: { topic: '玩的', do: 'look' } });
     expect(h.requests.filter(({ url }) => url === BASE + 'turns/' + value.turn_id)).toHaveLength(0);
     expect(await h.world.tools()[0].handler({ turn_id: value.turn_id, answer: '{"action":"none"}' }, call)).toContain('交卷成功');
+  });
+
+  it('uses only three recent turn fields and distinguishes missing delivery from submitted answers', () => {
+    expect(recentTurnFields({ status: '待投递', deadline: 100 }, 200)).toEqual([
+      ['交卷时间', '未交卷'], ['唤醒来源', '来源未标记'], ['投递状态', '没有投递确认'],
+    ]);
+    expect(recentTurnFields({ status: '已提交', completedAt: 80, wakeSource: '唤醒请求', deliveredAt: 40 }, 200))
+      .toEqual([['交卷时间', expect.any(String)], ['唤醒来源', '唤醒请求'], ['投递状态', '已投递到主聊天']]);
+  });
+
+  it('schedules a follow-up when the receipt text supplies a next action with an opaque run ID', async () => {
+    const h = harness();
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const info = vi.spyOn(h.host.log, 'info');
+    h.setSubmitResponse(body({ ok: true, receipt: { ok: true, text: '请走下一步：{"do":"door_step","run":"match_2026-12","choice":"选项 id"}' } }));
+    await h.world.tools()[0].handler({ turn_id: 'ot_synthetic',
+      answer: '{"action":"none","world":{"do":"door_step","run":"match_2026-12","choice":"move"}}' }, call);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.requests.filter(({ url }) => url === BASE + 'agency')).toHaveLength(1);
+    expect(info).toHaveBeenCalledWith('fishbowl.door.wake', { turnId: 'ot_synthetic', matchId: 'match_2026-12', phase: 'accepted' });
   });
 
   it('does not promote a cut door match explicitly marked as waiting', async () => {

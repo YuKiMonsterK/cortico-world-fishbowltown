@@ -21,6 +21,7 @@ export type WorldSettings = {
   phoneNotifyMode?: 'realtime' | 'digest' | 'manual';
   phoneDigestMinutes?: number;
   turnPrompt?: string;
+  dailyGameTurns?: number | null;
 };
 export type EventState = {
   after?: string;
@@ -35,6 +36,7 @@ export type EventState = {
   nextWakeAt?: number;
   nextWakeMinutes?: number;
   nextWakeMode?: WakeMode;
+  gameTurnsToday?: { date: string; ids: string[] };
 };
 export function identifier(value: unknown): string | undefined {
   return typeof value === 'string' && /^[\w:-]{1,128}$/.test(value) ? value : undefined;
@@ -141,6 +143,10 @@ export class StateFile {
         ? Number(value.nextWakeMinutes) : undefined,
       nextWakeMode: value.nextWakeMode === 'ai' || value.nextWakeMode === 'fixed' || value.nextWakeMode === 'isle'
         ? value.nextWakeMode : undefined,
+      gameTurnsToday: record(value.gameTurnsToday) && typeof value.gameTurnsToday.date === 'string' && Array.isArray(value.gameTurnsToday.ids)
+        ? { date: value.gameTurnsToday.date, ids: [...new Set(value.gameTurnsToday.ids.filter((id): id is string =>
+          typeof id === 'string' && /^ot_[\w-]{1,128}$/u.test(id)))] }
+        : undefined,
       settings: record(value.settings) ? {
         autoWakeMinutes: value.settings.autoWakeMinutes === null || Number.isInteger(value.settings.autoWakeMinutes)
           ? value.settings.autoWakeMinutes as number | null : undefined,
@@ -153,6 +159,8 @@ export class StateFile {
         phoneDigestMinutes: Number.isInteger(value.settings.phoneDigestMinutes)
           ? Math.max(1, Math.min(60, value.settings.phoneDigestMinutes as number)) : undefined,
         turnPrompt: typeof value.settings.turnPrompt === 'string' ? value.settings.turnPrompt.slice(0, 4_000) : undefined,
+        dailyGameTurns: Number.isSafeInteger(value.settings.dailyGameTurns) && Number(value.settings.dailyGameTurns) >= 0
+          ? Number(value.settings.dailyGameTurns) : undefined,
       } : {},
     };
   }
