@@ -130,6 +130,12 @@ function mountPanel(ctx, page) {
           .fb-grid > .fb-card > form > button { justify-self:start; min-width:150px; }
           .fb .fb-line { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
           .fb .fb-shop-controls { align-items:end; }
+          .fb-image-gallery { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 9rem),1fr)); gap:.8rem; }
+          .fb-image-gallery:not(:empty) { margin-top:.85rem; }
+          .fb-image-gallery figure { min-width:0; margin:0; overflow-wrap:anywhere; }
+          .fb-image-gallery figcaption { margin-top:.35rem; }
+          .fb-image-preview { min-height:5rem; display:grid; place-items:center; background:var(--fb-surface-soft, #edf4f7); border-radius:.6rem; }
+          .fb-image-preview img { display:block; width:100%; max-height:14rem; object-fit:contain; }
           .fb-isle-content { display:grid; grid-template-columns:minmax(150px,240px) minmax(0,1fr); gap:clamp(18px,3vw,32px); align-items:center; }
           .fb-isle-portrait { min-height:240px; display:grid; place-items:center; overflow:hidden; border:1px solid var(--fb-line); border-radius:16px; background:radial-gradient(ellipse at 50% 35%,#fff 0,#f1f7f6 75%); }
           .fb-isle-portrait img { display:block; max-width:100%; width:auto; height:clamp(220px,38vw,380px); object-fit:contain; }
@@ -361,8 +367,90 @@ function mountPanel(ctx, page) {
         shopResult.setAttribute('aria-live', 'polite');
         shopResult.hidden = true;
         shopCard.append(shopControls, shopChoices, shopResult);
-        isleGrid.append(isleCard, shopCard);
+        isleGrid.append(isleCard, placeAppearanceCard(), shopCard);
         islePage.append(isleGrid);
+
+        function placeAppearanceCard() {
+          const section = card('地点外观');
+          section.classList.add('fb-wide');
+          const form = document.createElement('form');
+          form.className = 'fb-line fb-shop-controls';
+          const input = document.createElement('input');
+          const label = document.createElement('label');
+          label.textContent = '店号、地号、楼号或地名';
+          input.required = true;
+          input.maxLength = 60;
+          label.append(input);
+          const button = document.createElement('button');
+          button.textContent = '查外观';
+          form.append(label, button);
+          const status = document.createElement('pre');
+          status.setAttribute('aria-live', 'polite');
+          status.hidden = true;
+          const gallery = document.createElement('div');
+          gallery.className = 'fb-image-gallery';
+          const urls = new Set();
+          let revision = 0;
+          const clear = () => {
+            revision++;
+            for (const url of urls) URL.revokeObjectURL(url);
+            urls.clear();
+            gallery.replaceChildren();
+          };
+          ctx.signal.addEventListener('abort', clear, { once: true });
+          form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const value = input.value.trim();
+            if (!value || button.disabled) return;
+            clear();
+            const current = revision;
+            button.disabled = true;
+            status.hidden = false;
+            status.textContent = '正在查询小镇…';
+            try {
+              const result = await ctx.invoke('placeAppearance', [value]);
+              if (ctx.signal.aborted) return;
+              status.textContent = result?.text ?? result?.message ?? '小镇未返回资料。';
+              for (const image of result?.images ?? []) {
+                const figure = document.createElement('figure');
+                const caption = document.createElement('figcaption');
+                caption.textContent = image.label;
+                const preview = document.createElement('div');
+                preview.className = 'fb-image-preview';
+                preview.textContent = '正在加载图片…';
+                figure.append(preview, caption);
+                gallery.append(figure);
+                const load = async () => {
+                  try {
+                    const blob = await ctx.invokeBinary('townImage', [image]);
+                    if (ctx.signal.aborted || current !== revision) return;
+                    if (!blob.type.startsWith('image/')) throw new Error('Invalid image');
+                    const url = URL.createObjectURL(blob);
+                    urls.add(url);
+                    const picture = document.createElement('img');
+                    picture.alt = image.label;
+                    picture.addEventListener('error', () => {
+                      URL.revokeObjectURL(url);
+                      urls.delete(url);
+                      preview.textContent = '图片暂时无法显示。';
+                    }, { once: true, signal: ctx.signal });
+                    picture.src = url;
+                    preview.replaceChildren(picture);
+                  } catch {
+                    if (!ctx.signal.aborted && current === revision) preview.textContent = '图片暂时无法加载。';
+                  }
+                };
+                void load();
+              }
+            } catch {
+              if (!ctx.signal.aborted) status.textContent = '暂时无法查询，请稍后重试。';
+            } finally {
+              if (!ctx.signal.aborted) button.disabled = false;
+            }
+          }, { signal: ctx.signal });
+          section.append(form, status, gallery);
+          return section;
+        }
 
         const settingsPage = document.createElement('section');
         const settingsGrid = document.createElement('form');
@@ -1198,9 +1286,10 @@ export function formatRecentTurnTime(turn, now = Date.now()) {
   if (turn.status === '已关闭') return { status: '已关闭', time: '' };
   if (turn.status === '已丢弃') return { status: '已丢弃', time: '' };
   const expired = turn.status === '已逾期' || turn.deadline <= now;
+  const timeLabel = turn.estimatedDeadline ? '本地估计截止' : expired ? '逾期截止' : '截止于';
   return {
     status: expired ? '已逾期' : turn.status,
-    time: Number.isFinite(turn.deadline) ? `${expired ? '逾期截止' : '截止于'} ${format(turn.deadline)}` : '',
+    time: Number.isFinite(turn.deadline) ? `${timeLabel} ${format(turn.deadline)}` : '',
   };
 }
 

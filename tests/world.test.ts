@@ -16,6 +16,8 @@ import { parseTurn, validateAnswer } from '../src/turn.ts';
 import { FakeHost } from './helpers/fake-host.ts';
 
 const CODE = 'fbo_synthetic_for_tests';
+const SPRITE_URL = 'https://fishbowltown.com/town/api/outside/look/img/f_synthetic/v2/full.webp';
+const PLACE_URL = BASE + 'isle/pic/012345abcdef.jpg';
 const body = (value: unknown) => Response.json(value);
 function turn(kind = 'agency', deadline = Date.now() + 20_000) {
   return {
@@ -130,6 +132,10 @@ function harness(value = turn(), secrets?: { get: (name: string) => string; stor
       making: [{ what: '岛上小夜曲' }],
       given_back: [{ what: '另一张照片', reason: '小镇未生成' }],
     });
+    if (route === 'look?id=f%3Asynthetic') return body({ ok: true, name: '另一条鱼', kind: 'fish', look: null,
+      images: { full: SPRITE_URL, face: SPRITE_URL.replace('full.webp', 'face.webp') } });
+    if (route === 'look?name=resident') return body({ ok: true, name: '镇民', kind: 'resident', look: '小镇提供的外观描述' });
+    if (route === 'look?name=hidden') return Response.json({ code: 'look_hidden' }, { status: 404 });
     if (route === 'visits?limit=1') return body({ visits: [{
       visit_id: 'vs_example', with: { name: '阿鲸' }, role: 'host', summary: '聊了几句',
     }] });
@@ -151,6 +157,12 @@ function harness(value = turn(), secrets?: { get: (name: string) => string; stor
         code: 'TOWN_RATE_LIMITED', reason: `稍候 ${CODE}`, retry_after: 29,
       }, { status: 429 });
       if (request.read?.topic === '样子' && request.read.spot === 'B-0348') return body({ ok: true, text: '楼的门面有木窗。' });
+      if (request.read?.topic === '样子' && request.read.spot === 'B-0349') return body({
+        ok: true, text: '楼的门面有木窗。', pics: [
+          { url: PLACE_URL, alt: '楼的正面' },
+          { url: 'https://example.invalid/town/api/outside/isle/pic/012345abcdef.jpg', alt: '站外图片' },
+        ],
+      });
       if (request.read?.topic === '我的') return body({ text: '鲸币 993；饭票 ¥13.800；兑换所现在卖一枚鲸币 ¥0.0047（卖回饭票少10%）；身份 外来的鱼；在 环岛小火车边上（约16米）；住 民宿（加铺）（不收钱）；我的习惯：还没写；串门：去她家敲门，她在家就进屋' });
       return body({ text: '岛上有一间小店', items: ['小店'] });
     }
@@ -519,6 +531,47 @@ describe('Fishbowl World', () => {
     expect(new Headers(imageRequest?.init?.headers).has('Authorization')).toBe(false);
   });
 
+  it('returns public appearance text by default, with one requested sprite and optional place photos', async () => {
+    const media = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+      expect(init?.redirect).toBe('error');
+      return new Response(new Uint8Array([1, 2, 3]), {
+        headers: { 'Content-Type': url === SPRITE_URL ? 'image/webp' : 'image/jpeg' },
+      });
+    });
+    vi.stubGlobal('fetch', media);
+    const h = harness();
+    await h.world.start(h.host);
+    const tool = (name: string) => h.world.tools().find((entry) => entry.name === 'fishbowltown_' + name)!.handler;
+    const look = tool('look');
+    const appearance = tool('appearance');
+    expect(await appearance({ fish_id: 'f:synthetic' }, call)).toMatchObject({
+      text: expect.stringContaining('未公开这条鱼的文字长相描述'),
+    });
+    expect(await appearance({ name: 'resident' }, call)).toMatchObject({
+      text: expect.stringContaining('小镇提供的外观描述'),
+    });
+    expect(media).not.toHaveBeenCalled();
+    expect(await appearance({ fish_id: 'f:synthetic', image: true }, call)).toMatchObject({
+      blobs: [{ mime: 'image/webp', fallbackText: '另一条鱼 · 全身' }],
+    });
+    expect(await appearance({ name: 'hidden' }, call)).toEqual({ failed: true, text: '对方关闭了长相公开。' });
+    expect(await look({ topic: '样子', spot: 'B-0349' }, call)).toMatchObject({
+      text: '楼的门面有木窗。', blobs: [{ mime: 'image/jpeg', fallbackText: '楼的正面' }],
+    });
+    expect(await look({ topic: '样子', spot: 'B-0348' }, call)).toEqual({ text: '楼的门面有木窗。' });
+    expect(media.mock.calls.map(([url]) => url)).toEqual([SPRITE_URL, PLACE_URL]);
+    expect(await h.invoke('isle', 'placeAppearance', ['B-0349'])).toMatchObject({
+      images: [{ url: PLACE_URL, label: '楼的正面', kind: 'place' }],
+    });
+    expect(await h.invoke('isle', 'townImage', [{ url: PLACE_URL, label: '楼的正面', kind: 'place' }])).toEqual({
+      $binary: { mime: 'image/jpeg', base64: 'AQID' },
+    });
+    expect(await h.invoke('isle', 'townImage', [{ url: 'https://example.invalid/anything', kind: 'place' }]))
+      .toEqual({ message: '图片暂时无法加载。' });
+    expect(media).toHaveBeenCalledTimes(3);
+  });
+
   it('provides a read-only look tool and forwards the requested isle topic', async () => {
     const h = harness();
     await h.world.start(h.host);
@@ -576,6 +629,14 @@ describe('Fishbowl World', () => {
     expect(event).toContain('依 hint 把动作填写到答案的 world，由 fishbowltown_submit 交卷');
     const look = h.world.tools().find((item) => item.name === 'fishbowltown_look')!.handler;
     expect(await look({ topic: '怎么做' }, call)).toMatchObject({ text: expect.stringContaining('查询用 fishbowltown_look') });
+    expect(await look({ topic: '怎么做', verb: 'walk' }, call)).toMatchObject({
+      text: expect.stringContaining('把小镇给的地名原字或编号填入 walk.to'),
+    });
+    for (const verb of ['shop', 'freight', '开店 货', '开店全文']) {
+      expect(await look({ topic: '怎么做', verb }, call)).toMatchObject({
+        text: expect.stringContaining('posts.shifts 数组，例如 ["8-16"]'),
+      });
+    }
     const limited = await look({ topic: '田' }, call);
     expect(limited).toMatchObject({ failed: true, text: expect.stringContaining('29 秒后再试') });
     expect(limited).toMatchObject({ text: expect.stringContaining('TOWN_RATE_LIMITED') });
@@ -955,6 +1016,125 @@ describe('Fishbowl World', () => {
     expect(rendered).not.toContain('门后比赛轮到你');
     expect(await h.invoke('overview', 'status', [])).toMatchObject({ recentTurns: [{ competitionWake, doorChoicePending: false }] });
     expect(h.requests.some(({ url }) => url === BASE + 'agency')).toBe(false);
+  });
+
+  it.each([
+    { reasons: ['treat_ask'], message: '小镇给了请客邀请。', invite: true },
+    { reasons: ['world'], message: JSON.stringify({ 等你回: ['阿鲸邀请你，回复 {"do":"treat_ok"}'] }), invite: true },
+    { reasons: ['pulled'], message: JSON.stringify({ 等你回: [{ do: 'treat_ok' }] }), invite: true },
+    { reasons: ['world'], message: '【小镇的记录】\n' + JSON.stringify({ 主题镇: { 等你回: [{ do: 'treat_ok' }] } }), invite: true },
+    { reasons: ['pulled'], message: '某条鱼聊天时说过 treat_ok。', invite: false },
+  ])('prioritizes only identifiable treat invitations: $reasons $invite', async ({ reasons, message, invite }) => {
+    const value = turn();
+    Object.assign(value.packet, { reasons });
+    value.packet.messages[1].content = message;
+    const h = harness(value);
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    expect(h.push.mock.calls[0][1]).toEqual({ trigger: invite ? 'preempt' : 'flush' });
+    expect(String(await h.push.mock.calls[0][0].render()).includes('小镇发来请客邀请')).toBe(invite);
+    expect(h.requests.some(({ url }) => url === BASE + 'agency')).toBe(false);
+  });
+
+  it('delivers a same-batch door choice first and flushes an invitation without preempting it', async () => {
+    const h = harness();
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    const invite = turn();
+    invite.turn_id = 'ot_treat';
+    Object.assign(invite.packet, { reasons: ['treat_ask'] });
+    const door = turn('door');
+    door.turn_id = 'ot_door_priority';
+    await h.deliverPollResponse(body({ turns: [invite, door] }));
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(3));
+    expect(h.push.mock.calls[1][1]).toEqual({ trigger: 'preempt' });
+    expect(String(await h.push.mock.calls[1][0].render())).toContain('ot_door_priority');
+    expect(h.push.mock.calls[2][1]).toEqual({ trigger: 'flush' });
+    expect(String(await h.push.mock.calls[2][0].render())).toContain('ot_treat');
+  });
+
+  it.each([
+    { format: 'json', answer: '{ "say": "原生字段", "note": "保留原位", "next_wake": 31 }' },
+    { format: 'text', answer: '照新回合的规格回答。' },
+  ])('forwards an unknown turn as unmodified $format', async ({ format, answer }) => {
+    const value = turn('new_kind');
+    value.packet.reply = { format, hint: '请按原生格式回答', max_chars: 500 };
+    const h = harness(value);
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    expect(String(await h.push.mock.calls[0][0].render())).toContain('尚未识别的回合');
+    expect(await h.world.tools()[0].handler({ turn_id: value.turn_id, answer, say: '不要外提' }, call)).toContain('交卷成功');
+    const post = h.requests.find(({ url }) => url === BASE + 'turns/' + value.turn_id)!;
+    expect(JSON.parse(String(post.init?.body))).toEqual({ answer });
+    const onInvalid = vi.fn();
+    expect(parseTurn({ ...value, turn_id: 123 }, onInvalid)).toBeUndefined();
+    expect(onInvalid).toHaveBeenCalledWith('turn_id');
+  });
+
+  it('delivers an opaque Town ID with missing reply and deadline and submits to the original encoded ID once', async () => {
+    const h = harness();
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    const value = {
+      turn_id: 'round:alpha/2', kind: 'new_kind', packet: { messages: [{ role: 'user', content: '回合资料' }] },
+      new_top_level: { detail: '原始顶层字段' },
+    };
+    await h.deliverPollResponse(body({ turns: [value, value] }));
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(2));
+    const rendered = String(await h.push.mock.calls[1][0].render());
+    expect(rendered).toContain(JSON.stringify(value));
+    expect(rendered).toContain('缺省作答规格：JSON，最多 300 字');
+    expect(rendered).toContain('本地预计答题截止');
+    const answer = '{ "act": "stay" }';
+    expect(await h.world.tools()[0].handler({ turn_id: value.turn_id, answer }, call)).toContain('交卷成功');
+    const post = h.requests.find(({ url }) => url === BASE + 'turns/' + encodeURIComponent(value.turn_id))!;
+    expect(JSON.parse(String(post.init?.body))).toEqual({ answer });
+  });
+
+  it('uses the receipt window for missing or implausible deadlines, and preserves a usable reported deadline', () => {
+    const receivedAt = 600_000;
+    const sample = (kind: string, deadline?: unknown, packet?: unknown) =>
+      parseTurn({ turn_id: 'r:sample', kind, deadline, packet }, undefined, receivedAt);
+    expect(sample('game', 500)).toMatchObject({ deadline: 625_000, estimatedDeadline: true, max: 300 });
+    expect(sample('game', 599)).toMatchObject({ deadline: 599_000, estimatedDeadline: false });
+    expect(sample('game', '612', { reply: { format: 'text' } }))
+      .toMatchObject({ deadline: 612_000, max: 300, reply: { format: 'text' }, defaultedReply: true });
+    expect(sample('agency', 999, { isle: { within_s: 80 }, reply: { format: 'future', max_chars: 400 } }))
+      .toMatchObject({ deadline: 680_000, max: 400, reply: { format: 'json' }, defaultedReply: true });
+    expect(sample('build')).toMatchObject({ deadline: 720_000, max: 8_000 });
+    expect(sample('jingyu')).toMatchObject({ deadline: 720_000, max: 600 });
+  });
+
+  it('persists door round choices, speech and receipts, and matches distinct Town substitute reports by identifier', async () => {
+    const first = turn('door');
+    Object.assign(first.packet, { ref: 'match-1' });
+    const h = harness(first);
+    h.setEvents([
+      { id: 43, kind: 'auto_move', ts: 11, data: { turn_id: 'ot_later_round', text: '小镇代选右边' } },
+      { id: 44, kind: 'digest', ts: 12, data: { game_id: 'another-match', text: '其他比赛结果' } },
+    ]);
+    h.setSubmitResponse(body({ ok: true, receipt: { ok: false, code: 'WORLD_REFUSED', reason: '该选项过期' } }));
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    const submit = h.world.tools()[0].handler;
+    expect(await submit({ turn_id: first.turn_id, answer: JSON.stringify({ choice: 'left', say: '我选这边' }) }, call))
+      .toContain('该选项过期');
+    const second = turn('door');
+    second.turn_id = 'ot_later_round';
+    Object.assign(second.packet, { ref: 'match-1' });
+    await h.deliverNextTurn(second);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(2));
+    await h.world.stop();
+    const restored = harness();
+    await restored.world.start(restored.host);
+    const read = restored.world.tools().find(({ name }) => name === 'fishbowltown_records')!.handler;
+    const report = await read({ kind: 'door', match_id: 'match-1' }, call);
+    for (const text of ['提交选项 "left"', '鱼提交的发言 "我选这边"', '小镇操作回执 未成功', '该选项过期',
+      'ot_later_round', '未记录交卷', '小镇另行回报', '小镇代选右边']) {
+      expect(report).toMatchObject({ text: expect.stringContaining(text) });
+    }
+    expect(JSON.stringify(report)).not.toContain('其他比赛结果');
+    expect(restored.requests.some(({ url }) => url === BASE + 'agency')).toBe(false);
   });
 
   it.each([
@@ -1527,6 +1707,11 @@ describe('Fishbowl World', () => {
     const openingGuide = await read({ turn_id: value.turn_id, topic: '怎么做', verb: '开店 开张' }, call);
     expect(openingGuide).toMatchObject({ text: expect.stringMatching(/code \/ rules.*16000.*24000/) });
     expect(openingGuide).toMatchObject({ text: expect.stringMatching(/主人代租.*L- 地号.*open\.lot.*U- 单元填 open\.unit/) });
+    for (const verb of ['facade', 'freight']) {
+      expect(await read({ turn_id: value.turn_id, topic: '怎么做', verb }, call)).toMatchObject({
+        text: expect.stringContaining('改店门面 facade 和开货运 freight 都查店号填 spot'),
+      });
+    }
     expect(h.requests.some(({ url }) => url.endsWith('/turns/ot_synthetic'))).toBe(false);
     const submit = h.world.tools()[0].handler;
     const answer = (code: string) => JSON.stringify({ action: 'none', world: { do: 'open', mode: 'own', lot: 'L-1001', code } });
@@ -1540,6 +1725,12 @@ describe('Fishbowl World', () => {
     const writes = h.requests.filter(({ url }) => url.endsWith('/turns/ot_synthetic'));
     expect(writes).toHaveLength(1);
     expect(JSON.parse(String(writes[0].init?.body)).answer).toBe(payload);
+    const lookupCalls = h.requests.filter(({ url }) => url === BASE + 'isle/read').length;
+    expect(await read({ turn_id: value.turn_id, topic: '我的店' }, call)).toMatchObject({
+      failed: true, text: expect.stringContaining('交卷后的岛上现况，省略 turn_id'),
+    });
+    expect(h.requests.filter(({ url }) => url === BASE + 'isle/read')).toHaveLength(lookupCalls);
+    expect(await read({ topic: '我的店' }, call)).toMatchObject({ text: expect.stringContaining('岛上有一间小店') });
     expect(await h.invoke('overview', 'status', [])).toMatchObject({
       recentTurns: [{ status: '已提交', receipt: '等待结果' }],
     });

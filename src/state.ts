@@ -2,13 +2,23 @@ import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { record, townReceiptStatus } from './town.ts';
-import { doorRunId } from './turn.ts';
+import { doorRunId, turnIdFrom } from './turn.ts';
 
 export type Consent = { id: string; with: string; round: string | number; name: string };
 const REPORT_KINDS = ['outside_receipt', 'decided', 'outside_ghost', 'digest', 'outside_turn', 'auto_move',
   'town_news', 'town_notice', 'outside_line', 'outside_paused'] as const;
 export const MAX_TOWN_REPORTS = 20;
-export type TownReport = { id: string; kind: typeof REPORT_KINDS[number]; text: string; ref?: string; ts?: number };
+export type TownReport = { id: string; kind: typeof REPORT_KINDS[number]; text: string; ref?: string; turnId?: string; matchId?: string; ts?: number };
+export type DoorRound = {
+  turnId: string;
+  matchId?: string;
+  receivedAt: number;
+  submittedAt?: number;
+  choice?: string;
+  say?: string;
+  receipt?: string;
+};
+const MAX_DOOR_ROUNDS = 80;
 export const TOWN_REPORT_LABEL: Record<TownReport['kind'], string> = {
   outside_receipt: '操作回执', decided: '小镇处理', outside_ghost: '代写',
   digest: '牌局结算', outside_turn: '回合超时', auto_move: '小镇代打',
@@ -38,6 +48,7 @@ export type EventState = {
   nextWakeMinutes?: number;
   nextWakeMode?: WakeMode;
   gameMatches?: { date: string; id: string }[];
+  doorRounds?: DoorRound[];
 };
 export function identifier(value: unknown): string | undefined {
   return typeof value === 'string' && /^[\w:-]{1,128}$/.test(value) ? value : undefined;
@@ -61,7 +72,23 @@ function townReportFrom(value: unknown): TownReport | undefined {
   const id = identifier(value.id) ?? (Number.isSafeInteger(value.id) ? String(value.id) : undefined);
   if (!id || typeof value.text !== 'string' || !value.text.trim()) return;
   const ts = typeof value.ts === 'number' && Number.isFinite(value.ts) ? value.ts : undefined;
-  return { id, kind: value.kind as TownReport['kind'], text: value.text.slice(0, 400), ref: identifier(value.ref), ts };
+  return { id, kind: value.kind as TownReport['kind'], text: value.text.slice(0, 400), ref: identifier(value.ref),
+    turnId: turnIdFrom(value.turnId), matchId: doorRunId(value.matchId) ? value.matchId : undefined, ts };
+}
+
+function doorRoundFrom(value: unknown): DoorRound | undefined {
+  if (!record(value) || typeof value.receivedAt !== 'number' || !Number.isFinite(value.receivedAt)) return;
+  const turnId = turnIdFrom(value.turnId);
+  if (turnId === undefined) return;
+  return {
+    turnId,
+    receivedAt: value.receivedAt,
+    matchId: doorRunId(value.matchId) ? value.matchId : undefined,
+    submittedAt: typeof value.submittedAt === 'number' && Number.isFinite(value.submittedAt) ? value.submittedAt : undefined,
+    choice: typeof value.choice === 'string' ? value.choice.slice(0, 160) : undefined,
+    say: typeof value.say === 'string' ? value.say.slice(0, 240) : undefined,
+    receipt: typeof value.receipt === 'string' ? value.receipt.slice(0, 400) : undefined,
+  };
 }
 
 export function eventTownReport(value: unknown): TownReport | undefined {
@@ -100,7 +127,8 @@ export function eventTownReport(value: unknown): TownReport | undefined {
   } else {
     return;
   }
-  return townReportFrom({ ...value, text, ref });
+  const matchId = [d.run, d.run_id, d.game_id].find(doorRunId);
+  return townReportFrom({ ...value, text, ref, turnId: d.turn_id, matchId });
 }
 
 export class StateFile {
@@ -147,6 +175,8 @@ export class StateFile {
       gameMatches: Array.isArray(value.gameMatches) ? value.gameMatches.flatMap((item) =>
         record(item) && typeof item.date === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(item.date) && doorRunId(item.id)
           ? [{ date: item.date, id: item.id }] : []) : undefined,
+      doorRounds: Array.isArray(value.doorRounds) ? value.doorRounds.map(doorRoundFrom)
+        .filter((item): item is DoorRound => item !== undefined).slice(0, MAX_DOOR_ROUNDS) : undefined,
       settings: record(value.settings) ? {
         autoWakeMinutes: value.settings.autoWakeMinutes === null || Number.isInteger(value.settings.autoWakeMinutes)
           ? value.settings.autoWakeMinutes as number | null : undefined,
@@ -166,6 +196,19 @@ export class StateFile {
   }
 
   get current(): Readonly<EventState> { return this.state; }
+
+  saveDoorRounds(rounds: DoorRound[]): Promise<void> {
+    return this.update((state) => {
+      const entries = new Map(state.doorRounds?.map((round) => [round.turnId, round]));
+      for (const round of rounds) {
+        const previous = entries.get(round.turnId);
+        entries.set(round.turnId, { ...previous, ...round,
+          matchId: previous?.matchId ?? round.matchId,
+          receivedAt: previous?.receivedAt ?? round.receivedAt });
+      }
+      return { ...state, doorRounds: [...entries.values()].sort((a, b) => b.receivedAt - a.receivedAt).slice(0, MAX_DOOR_ROUNDS) };
+    });
+  }
 
   update(change: (latest: Readonly<EventState>) => EventState): Promise<void> {
     const write = this.pending.then(async () => {
