@@ -227,6 +227,11 @@
     {
       "type": "fishbowltown.turn",
       "description": "鱼缸岛送来一个等待她回答的回合。"
+    },
+    {
+      "type": "fishbowltown.notice",
+      "trigger": "flush",
+      "description": "小镇送来形象图更新或已有结果的牌局结算。"
     }
   ],
   "prompts": [

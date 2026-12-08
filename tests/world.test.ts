@@ -7,7 +7,7 @@ import { dryMountWorld } from 'cortico/extensions/dry-mount.ts';
 import { checkDescribe } from 'cortico/extensions/describe-export.ts';
 import { fileURLToPath } from 'node:url';
 import { FISHBOWL } from '../src/definition.ts';
-import { FishbowlWorld, safeSpriteImageUrl, SUBMIT, summarizePersonalIsle } from '../src/world.ts';
+import { FishbowlWorld, NOTICE_EVENT, safeSpriteImageUrl, SUBMIT, summarizePersonalIsle } from '../src/world.ts';
 import { StateFile } from '../src/state.ts';
 // @ts-expect-error The browser panel is a JavaScript client bundle without a TypeScript declaration.
 import { describeRecentAction, formatIsleList, formatIsleResponse, formatRecentTurnTime, formatWakeDisplay, recentTurnFields } from '../src/panel.js';
@@ -810,6 +810,41 @@ describe('Fishbowl World', () => {
     expect(h.push).toHaveBeenCalledTimes(1);
   });
 
+  it('flushes portrait updates and confirmed results once, without treating a game ending as a result', async () => {
+    const h = harness();
+    const event = { id: 43, kind: 'media', ts: 12, data: { what: 'look_changed', facts: '主人更新了拍照用图。' } };
+    h.setEvents([event,
+      { id: 44, kind: 'media', ts: 13, data: { what: 'photo', facts: '普通照片' } },
+      { id: 46, kind: 'digest', ts: 14, data: { game_id: 'G_one', text: '另一局已经结束，未公布成绩' } },
+      { id: 47, kind: 'digest', ts: 15, data: { game_id: 'G_two', game_zh: '门后短局', rank: 1, score: 8 } },
+    ]);
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push.mock.calls.some(([item]) => item.type === NOTICE_EVENT)).toBe(true));
+    const [notice, options] = h.push.mock.calls.find(([item]) => item.type === NOTICE_EVENT)!;
+    expect(options).toEqual({ trigger: 'flush' });
+    const rendered = String(await notice.render());
+    expect(rendered).toContain('主人更新了拍照用图。');
+    expect(rendered).toContain('名次：第 1 名 · 得分：8');
+    expect(rendered).not.toContain('未公布成绩');
+    expect(await h.invoke('overview', 'status', [])).toMatchObject({
+      townReports: [expect.objectContaining({ id: '47', settledGame: true }), expect.objectContaining({ id: '46' }),
+        { id: '43', kind: 'look_changed', text: '主人更新了拍照用图。' }],
+      pendingPhoneEvents: 0,
+    });
+    h.world.onEventsSettled([{ source: 'fishbowltown', type: notice.type, meta: notice.meta } as EventEnvelope], 'delivered');
+    await h.world.stop();
+    const restarted = harness();
+    restarted.setEvents([event, { id: 45, kind: 'town_notice', ts: 15, data: { facts: '读取事件完成' } }]);
+    await restarted.world.start(restarted.host);
+    await vi.waitFor(async () => expect(await restarted.invoke('overview', 'status', [])).toMatchObject({
+      townReports: expect.arrayContaining([
+        expect.objectContaining({ id: '45' }), expect.objectContaining({ id: '43' }), expect.objectContaining({ id: '47' }),
+      ]),
+    }));
+    expect(restarted.push.mock.calls.some(([item]) => item.type === NOTICE_EVENT)).toBe(false);
+    expect([...h.requests, ...restarted.requests].some(({ url }) => url === BASE + 'agency')).toBe(false);
+  });
+
   it('makes official settlement and timeout events available through the local report and record tools', async () => {
     const h = harness(turn('game'));
     h.setEvents([
@@ -838,7 +873,11 @@ describe('Fishbowl World', () => {
     const persisted = new StateFile(scratchDir, CODE);
     await persisted.load();
     expect(persisted.current.townReports?.map(({ kind }) => kind)).toEqual(['digest', 'auto_move', 'outside_turn']);
-    expect(h.push).toHaveBeenCalledTimes(1);
+    const notices = h.push.mock.calls.filter(([item]) => item.type === NOTICE_EVENT);
+    expect(notices).toHaveLength(1);
+    expect(notices[0][1]).toEqual({ trigger: 'flush' });
+    expect(String(await notices[0][0].render())).toContain('斗地主，赢了 · 积分 +2');
+    expect(String(await notices[0][0].render())).not.toContain('代打：过牌');
   });
 
   it('reads the official week and room data and labels saved results when refreshing fails', async () => {

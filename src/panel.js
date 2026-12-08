@@ -825,7 +825,8 @@ function mountPanel(ctx, page) {
         function renderTownReports(reports) {
           const labels = { outside_receipt: '操作回执', decided: '小镇处理', outside_ghost: '代写',
             digest: '牌局结算', outside_turn: '回合超时', auto_move: '小镇代打',
-            town_news: '小镇消息', town_notice: '小镇公告', outside_line: '发言未送出', outside_paused: '小镇暂停' };
+            town_news: '小镇消息', town_notice: '小镇公告', outside_line: '发言未送出', outside_paused: '小镇暂停',
+            look_changed: '形象图更新' };
           const rows = reports.map((item) => {
             const row = document.createElement('li');
             const time = Number.isFinite(item.ts) ? new Date(item.ts * 1_000).toLocaleString('zh-CN') : '';
