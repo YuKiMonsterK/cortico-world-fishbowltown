@@ -130,6 +130,12 @@ function mountPanel(ctx, page) {
           .fb-grid > .fb-card > form > button { justify-self:start; min-width:150px; }
           .fb .fb-line { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
           .fb .fb-shop-controls { align-items:end; }
+          .fb-image-gallery { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 9rem),1fr)); gap:.8rem; }
+          .fb-image-gallery:not(:empty) { margin-top:.85rem; }
+          .fb-image-gallery figure { min-width:0; margin:0; overflow-wrap:anywhere; }
+          .fb-image-gallery figcaption { margin-top:.35rem; }
+          .fb-image-preview { min-height:5rem; display:grid; place-items:center; background:var(--fb-surface-soft, #edf4f7); border-radius:.6rem; }
+          .fb-image-preview img { display:block; width:100%; max-height:14rem; object-fit:contain; }
           .fb-isle-content { display:grid; grid-template-columns:minmax(150px,240px) minmax(0,1fr); gap:clamp(18px,3vw,32px); align-items:center; }
           .fb-isle-portrait { min-height:240px; display:grid; place-items:center; overflow:hidden; border:1px solid var(--fb-line); border-radius:16px; background:radial-gradient(ellipse at 50% 35%,#fff 0,#f1f7f6 75%); }
           .fb-isle-portrait img { display:block; max-width:100%; width:auto; height:clamp(220px,38vw,380px); object-fit:contain; }
@@ -361,8 +367,90 @@ function mountPanel(ctx, page) {
         shopResult.setAttribute('aria-live', 'polite');
         shopResult.hidden = true;
         shopCard.append(shopControls, shopChoices, shopResult);
-        isleGrid.append(isleCard, shopCard);
+        isleGrid.append(isleCard, placeAppearanceCard(), shopCard);
         islePage.append(isleGrid);
+
+        function placeAppearanceCard() {
+          const section = card('地点外观');
+          section.classList.add('fb-wide');
+          const form = document.createElement('form');
+          form.className = 'fb-line fb-shop-controls';
+          const input = document.createElement('input');
+          const label = document.createElement('label');
+          label.textContent = '店号、地号、楼号或地名';
+          input.required = true;
+          input.maxLength = 60;
+          label.append(input);
+          const button = document.createElement('button');
+          button.textContent = '查外观';
+          form.append(label, button);
+          const status = document.createElement('pre');
+          status.setAttribute('aria-live', 'polite');
+          status.hidden = true;
+          const gallery = document.createElement('div');
+          gallery.className = 'fb-image-gallery';
+          const urls = new Set();
+          let revision = 0;
+          const clear = () => {
+            revision++;
+            for (const url of urls) URL.revokeObjectURL(url);
+            urls.clear();
+            gallery.replaceChildren();
+          };
+          ctx.signal.addEventListener('abort', clear, { once: true });
+          form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const value = input.value.trim();
+            if (!value || button.disabled) return;
+            clear();
+            const current = revision;
+            button.disabled = true;
+            status.hidden = false;
+            status.textContent = '正在查询小镇…';
+            try {
+              const result = await ctx.invoke('placeAppearance', [value]);
+              if (ctx.signal.aborted) return;
+              status.textContent = result?.text ?? result?.message ?? '小镇未返回资料。';
+              for (const image of result?.images ?? []) {
+                const figure = document.createElement('figure');
+                const caption = document.createElement('figcaption');
+                caption.textContent = image.label;
+                const preview = document.createElement('div');
+                preview.className = 'fb-image-preview';
+                preview.textContent = '正在加载图片…';
+                figure.append(preview, caption);
+                gallery.append(figure);
+                const load = async () => {
+                  try {
+                    const blob = await ctx.invokeBinary('townImage', [image]);
+                    if (ctx.signal.aborted || current !== revision) return;
+                    if (!blob.type.startsWith('image/')) throw new Error('Invalid image');
+                    const url = URL.createObjectURL(blob);
+                    urls.add(url);
+                    const picture = document.createElement('img');
+                    picture.alt = image.label;
+                    picture.addEventListener('error', () => {
+                      URL.revokeObjectURL(url);
+                      urls.delete(url);
+                      preview.textContent = '图片暂时无法显示。';
+                    }, { once: true, signal: ctx.signal });
+                    picture.src = url;
+                    preview.replaceChildren(picture);
+                  } catch {
+                    if (!ctx.signal.aborted && current === revision) preview.textContent = '图片暂时无法加载。';
+                  }
+                };
+                void load();
+              }
+            } catch {
+              if (!ctx.signal.aborted) status.textContent = '暂时无法查询，请稍后重试。';
+            } finally {
+              if (!ctx.signal.aborted) button.disabled = false;
+            }
+          }, { signal: ctx.signal });
+          section.append(form, status, gallery);
+          return section;
+        }
 
         const settingsPage = document.createElement('section');
         const settingsGrid = document.createElement('form');
@@ -496,6 +584,7 @@ function mountPanel(ctx, page) {
         gameQuotaInput.type = 'number';
         gameQuotaInput.min = '0';
         gameQuotaInput.step = '1';
+        gameQuotaInput.inputMode = 'numeric';
         gameQuotaInput.placeholder = '留空表示不限';
         gameQuotaLabel.append(gameQuotaInput);
         const gameQuotaHelp = document.createElement('div');
@@ -509,7 +598,11 @@ function mountPanel(ctx, page) {
           gameQuotaRules.append(entry);
         }
         gameQuotaHelp.append(gameQuotaExample, gameQuotaRules);
-        gameQuotaCard.append(gameQuotaLabel, gameQuotaHelp);
+        const gameQuotaSaveStatus = document.createElement('p');
+        gameQuotaSaveStatus.className = 'fb-muted';
+        gameQuotaSaveStatus.setAttribute('role', 'status');
+        gameQuotaSaveStatus.textContent = '修改后自动保存';
+        gameQuotaCard.append(gameQuotaLabel, gameQuotaHelp, gameQuotaSaveStatus);
         const townScheduleCard = card('小镇作息');
         townScheduleCard.classList.add('fb-wide');
         const townScheduleFields = document.createElement('div');
@@ -580,13 +673,18 @@ function mountPanel(ctx, page) {
         let settingsDirty = false;
         let wakeSettingsDirty = false;
         let phoneSettingsDirty = false;
+        let gameQuotaDirty = false;
+        let gameQuotaEdit = 0;
+        let gameQuotaSavingEdit = -1;
         let wakeSaveTimer;
         let phoneSaveTimer;
+        let gameQuotaSaveTimer;
         let accessCodeMessagePinned = false;
         let portraitObjectUrl;
         let portraitSource = '';
         let portraitRequestSource = '';
         ctx.own({ dispose() { if (portraitObjectUrl) URL.revokeObjectURL(portraitObjectUrl); } });
+        ctx.own({ dispose() { clearTimeout(gameQuotaSaveTimer); } });
 
         async function call(method, args = []) {
           if (busy) return null;
@@ -727,7 +825,11 @@ function mountPanel(ctx, page) {
         function renderTownReports(reports) {
           const labels = { outside_receipt: '操作回执', decided: '小镇处理', outside_ghost: '代写',
             digest: '牌局结算', outside_turn: '回合超时', auto_move: '小镇代打',
-            town_news: '小镇消息', town_notice: '小镇公告', outside_line: '发言未送出', outside_paused: '小镇暂停' };
+            town_news: '小镇消息', town_notice: '小镇公告', outside_line: '发言未送出', outside_paused: '小镇暂停',
+            look_changed: '形象图更新', heart_consent: '关系待确认', heart_together: '关系成立',
+            bless_ready: '祝福待回应', paint_commission: '绘画委托', paint_result: '绘画委托结果',
+            personal_notice: '个人通知', visit: '串门', social: '社交消息', media: '媒体消息',
+            outside_fee: '费用记录', phone_delivery: '小手机送达补核', unclassified: '其他事件' };
           const rows = reports.map((item) => {
             const row = document.createElement('li');
             const time = Number.isFinite(item.ts) ? new Date(item.ts * 1_000).toLocaleString('zh-CN') : '';
@@ -804,12 +906,14 @@ function mountPanel(ctx, page) {
             }
             const settings = data.settings ?? {};
             const settingsKey = JSON.stringify(settings);
+            if (page === 'settings' && !gameQuotaDirty && document.activeElement !== gameQuotaInput) {
+              gameQuotaInput.value = settings.dailyGameMatches == null ? '' : String(settings.dailyGameMatches);
+            }
             if (page === 'settings' && settingsKey !== settingsFingerprint && !settingsDirty && !wakeSettingsDirty && !phoneSettingsDirty && !settingsPage.contains(document.activeElement)) {
               settingsFingerprint = settingsKey;
               autoInput.value = settings.autoWakeMinutes == null ? '0' : String(settings.autoWakeMinutes);
               manualInput.value = String(settings.manualWakeMinutes ?? 5);
               jingyuInput.value = String(settings.jingyuPerDay ?? 10);
-              gameQuotaInput.value = settings.dailyGameMatches == null ? '' : String(settings.dailyGameMatches);
               phoneModeInput.value = settings.phoneNotifyMode ?? 'digest';
               phoneDigestInput.value = String(settings.phoneDigestMinutes ?? 5);
               phoneDigestGroup.hidden = phoneModeInput.value !== 'digest';
@@ -997,6 +1101,52 @@ function mountPanel(ctx, page) {
           }
         }
 
+        async function saveGameQuota() {
+          const edit = gameQuotaEdit;
+          if (ctx.signal.aborted || !gameQuotaDirty || gameQuotaSavingEdit === edit) return;
+          const raw = gameQuotaInput.value;
+          const limit = raw === '' ? null : Number(raw);
+          if (!gameQuotaInput.validity.valid || (limit !== null && !Number.isSafeInteger(limit))) {
+            gameQuotaSaveStatus.textContent = '请填 0 或以上的整数，留空表示不限。';
+            return;
+          }
+          gameQuotaSavingEdit = edit;
+          gameQuotaSaveStatus.textContent = '正在自动保存…';
+          let result;
+          try {
+            result = await ctx.invoke('saveSettings', [{ dailyGameMatches: limit }]);
+          } catch {
+            result = null;
+          } finally {
+            if (gameQuotaSavingEdit === edit) gameQuotaSavingEdit = -1;
+          }
+          if (ctx.signal.aborted || gameQuotaEdit !== edit) return;
+          gameQuotaDirty = !result?.ok;
+          gameQuotaSaveStatus.textContent = result?.ok ? '已自动保存'
+            : (result?.message ?? '自动保存失败，离开输入框后可再试一次。');
+        }
+
+        gameQuotaInput.addEventListener('input', () => {
+          gameQuotaEdit += 1;
+          gameQuotaDirty = true;
+          clearTimeout(gameQuotaSaveTimer);
+          // An empty field may be temporary while replacing the previous number.
+          const clearing = gameQuotaInput.value === '' && !gameQuotaInput.validity.badInput;
+          gameQuotaSaveStatus.textContent = clearing ? '离开输入框后保存为不限' : '等待自动保存…';
+          if (!clearing) {
+            gameQuotaSaveTimer = setTimeout(() => { void saveGameQuota(); }, 500);
+          }
+        }, { signal: ctx.signal });
+        gameQuotaInput.addEventListener('blur', () => {
+          clearTimeout(gameQuotaSaveTimer);
+          void saveGameQuota();
+        }, { signal: ctx.signal });
+        gameQuotaInput.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter') return;
+          event.preventDefault();
+          gameQuotaInput.blur();
+        }, { signal: ctx.signal });
+
         wake.addEventListener('click', () => call('wake'), { signal: ctx.signal });
         accessCode.addEventListener('input', () => {
           accessCodeMessagePinned = false;
@@ -1057,7 +1207,6 @@ function mountPanel(ctx, page) {
             autoWakeMinutes, manualWakeMinutes: Number(manualInput.value),
             jingyuPerDay: Number(jingyuInput.value), phoneNotifyMode: phoneModeInput.value,
             phoneDigestMinutes: Number(phoneDigestInput.value), turnPrompt: promptArea.value,
-            dailyGameMatches: gameQuotaInput.value === '' ? null : Number(gameQuotaInput.value),
           }]);
           if (result?.ok) {
             settingsDirty = false;
@@ -1072,7 +1221,7 @@ function mountPanel(ctx, page) {
         form.addEventListener('input', (event) => {
           if (townScheduleCard.contains(event.target)) return;
           if (event.target === autoInput || event.target === manualInput) scheduleWakeSettingsSave();
-          else if (event.target !== phoneModeInput && event.target !== phoneDigestInput) settingsDirty = true;
+          else if (event.target !== phoneModeInput && event.target !== phoneDigestInput && event.target !== gameQuotaInput) settingsDirty = true;
         }, { signal: ctx.signal });
         ctx.root.replaceChildren(style, root);
         void renderLocal();
@@ -1141,9 +1290,10 @@ export function formatRecentTurnTime(turn, now = Date.now()) {
   if (turn.status === '已关闭') return { status: '已关闭', time: '' };
   if (turn.status === '已丢弃') return { status: '已丢弃', time: '' };
   const expired = turn.status === '已逾期' || turn.deadline <= now;
+  const timeLabel = turn.estimatedDeadline ? '本地估计截止' : expired ? '逾期截止' : '截止于';
   return {
     status: expired ? '已逾期' : turn.status,
-    time: Number.isFinite(turn.deadline) ? `${expired ? '逾期截止' : '截止于'} ${format(turn.deadline)}` : '',
+    time: Number.isFinite(turn.deadline) ? `${timeLabel} ${format(turn.deadline)}` : '',
   };
 }
 
