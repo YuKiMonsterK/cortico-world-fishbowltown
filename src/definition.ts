@@ -1,6 +1,6 @@
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 import { DEFAULTS, type Config } from './config.ts';
-import { APPEARANCE, FishbowlWorld, LOOK, NOTICE_EVENT, RECORDS, SUBMIT, TURN_EVENT } from './world.ts';
+import { APPEARANCE, FishbowlWorld, LOOK, NOTICE_EVENT, RECORDS, SUBMIT, SUMMARY_EVENT, TURN_EVENT } from './world.ts';
 
 export const FISHBOWL: WorldDefinition<Config> = {
   id: 'fishbowltown',
@@ -20,7 +20,8 @@ export const FISHBOWL: WorldDefinition<Config> = {
     // Turn delivery can use `preempt` or `flush` according to the packet and pending competitions.
     events: [
       { type: TURN_EVENT, description: '鱼缸岛送来一个等待她回答的回合。' },
-      { type: NOTICE_EVENT, trigger: 'flush', description: '小镇送来形象图更新或已有结果的牌局结算。' },
+      { type: NOTICE_EVENT, trigger: 'flush', description: '小镇送来需要及时知道的个人通知或已确认结果。' },
+      { type: SUMMARY_EVENT, trigger: 'piggyback', description: '小镇的一般个人通知随下一次会话合并送达。' },
     ],
   },
 };

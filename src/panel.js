@@ -826,7 +826,10 @@ function mountPanel(ctx, page) {
           const labels = { outside_receipt: '操作回执', decided: '小镇处理', outside_ghost: '代写',
             digest: '牌局结算', outside_turn: '回合超时', auto_move: '小镇代打',
             town_news: '小镇消息', town_notice: '小镇公告', outside_line: '发言未送出', outside_paused: '小镇暂停',
-            look_changed: '形象图更新' };
+            look_changed: '形象图更新', heart_consent: '关系待确认', heart_together: '关系成立',
+            bless_ready: '祝福待回应', paint_commission: '绘画委托', paint_result: '绘画委托结果',
+            personal_notice: '个人通知', visit: '串门', social: '社交消息', media: '媒体消息',
+            outside_fee: '费用记录', phone_delivery: '小手机送达补核', unclassified: '其他事件' };
           const rows = reports.map((item) => {
             const row = document.createElement('li');
             const time = Number.isFinite(item.ts) ? new Date(item.ts * 1_000).toLocaleString('zh-CN') : '';

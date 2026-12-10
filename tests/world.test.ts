@@ -7,7 +7,7 @@ import { dryMountWorld } from 'cortico/extensions/dry-mount.ts';
 import { checkDescribe } from 'cortico/extensions/describe-export.ts';
 import { fileURLToPath } from 'node:url';
 import { FISHBOWL } from '../src/definition.ts';
-import { FishbowlWorld, NOTICE_EVENT, safeSpriteImageUrl, SUBMIT, summarizePersonalIsle } from '../src/world.ts';
+import { FishbowlWorld, NOTICE_EVENT, safeSpriteImageUrl, SUBMIT, SUMMARY_EVENT, summarizePersonalIsle } from '../src/world.ts';
 import { StateFile } from '../src/state.ts';
 // @ts-expect-error The browser panel is a JavaScript client bundle without a TypeScript declaration.
 import { describeRecentAction, formatIsleList, formatIsleResponse, formatRecentTurnTime, formatWakeDisplay, recentTurnFields } from '../src/panel.js';
@@ -73,9 +73,7 @@ function harness(value = turn(), secrets?: { get: (name: string) => string; stor
     }
     if (route === 'isle/static') return body({ version: 'a1b2c3', blocks: { rules: `岛规甲 ${CODE}`, goods: ['官方货品'] } });
     if (route === 'isle/static?v=a1b2c3') return body({ version: 'd4e5f6', blocks: { rules: '岛规乙' } });
-    if (route.startsWith('events?')) return body({ next: 42, items: [{
-      id: 41, kind: 'heart_consent', data: { with: { fish_id: 'f_synthetic', name: '测试鱼' }, round: 2 },
-    }, ...extraEvents] });
+    if (route.startsWith('events?')) return body({ next: 42, items: extraEvents });
     if (route === 'status') return body({
       status: 'online', now_line: '她正在小岛散步', now_at: 1_800_000_000,
       isle: { open: true, here: true, hint: '天气晴朗' },
@@ -827,8 +825,8 @@ describe('Fishbowl World', () => {
     expect(rendered).toContain('名次：第 1 名 · 得分：8');
     expect(rendered).not.toContain('未公布成绩');
     expect(await h.invoke('overview', 'status', [])).toMatchObject({
-      townReports: [expect.objectContaining({ id: '47', settledGame: true }), expect.objectContaining({ id: '46' }),
-        { id: '43', kind: 'look_changed', text: '主人更新了拍照用图。' }],
+      townReports: expect.arrayContaining([expect.objectContaining({ id: '47', settledGame: true }), expect.objectContaining({ id: '46' }),
+        expect.objectContaining({ id: '43', kind: 'look_changed', text: '主人更新了拍照用图。' })]),
       pendingPhoneEvents: 0,
     });
     h.world.onEventsSettled([{ source: 'fishbowltown', type: notice.type, meta: notice.meta } as EventEnvelope], 'delivered');
@@ -843,6 +841,40 @@ describe('Fishbowl World', () => {
     }));
     expect(restarted.push.mock.calls.some(([item]) => item.type === NOTICE_EVENT)).toBe(false);
     expect([...h.requests, ...restarted.requests].some(({ url }) => url === BASE + 'agency')).toBe(false);
+  });
+
+  it('uses the Town event fields to group immediate notices, passive summaries and record-only events', async () => {
+    const h = harness();
+    h.setEvents([
+      { id: 51, kind: 'heart_consent', ts: 21, data: { with: { fish_id: 'f_synthetic', name: '测试鱼' }, round: 2 } },
+      { id: 52, kind: 'bless_ready', ts: 22, data: { facts: '有一条祝福待回应' } },
+      { id: 53, kind: 'paint_commission', ts: 23, data: { state: 'refunded', facts: '绘画退款回报' } },
+      { id: 54, kind: 'service', ts: 24, data: { tell_kind: 'asset', facts: '资产个人通知' } },
+      { id: 55, kind: 'town_news', ts: 25, data: { facts: '普通镇上近况' } },
+      { id: 56, kind: 'service', ts: 26, data: { scope: 'board', tell_kind: 'asset', facts: '资产广告' } },
+      { id: 57, kind: 'outside_fee', ts: 27, data: { facts: '例行座位费' } },
+      { id: 58, kind: 'future_notice', ts: 28, data: { text: '未知事件原始材料' } },
+    ]);
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push.mock.calls.filter(([item]) => item.type === NOTICE_EVENT || item.type === SUMMARY_EVENT)).toHaveLength(2));
+    const [immediate, immediateOptions] = h.push.mock.calls.find(([item]) => item.type === NOTICE_EVENT)!;
+    const [summary, summaryOptions] = h.push.mock.calls.find(([item]) => item.type === SUMMARY_EVENT)!;
+    expect(immediateOptions).toEqual({ trigger: 'flush' });
+    expect(summaryOptions).toEqual({ trigger: 'piggyback' });
+    const immediateText = String(await immediate.render());
+    const summaryText = String(await summary.render());
+    for (const text of ['主人确认', '祝福待回应', '绘画退款回报']) expect(immediateText).toContain(text);
+    for (const text of ['资产个人通知', '普通镇上近况']) expect(summaryText).toContain(text);
+    expect(immediateText + summaryText).not.toMatch(/资产广告|例行座位费|未知事件原始材料/);
+    expect(await h.invoke('overview', 'status', [])).toMatchObject({
+      townReports: expect.arrayContaining([
+        expect.objectContaining({ kind: 'town_notice', text: '资产广告' }),
+        expect.objectContaining({ kind: 'outside_fee', text: '例行座位费' }),
+        expect.objectContaining({ kind: 'unclassified', text: '收到事件 future_notice。' }),
+      ]),
+      consents: [{ id: '51' }],
+    });
+    expect(h.requests.some(({ url }) => url === BASE + 'agency' || url.endsWith('/consent'))).toBe(false);
   });
 
   it('makes official settlement and timeout events available through the local report and record tools', async () => {
@@ -913,7 +945,12 @@ describe('Fishbowl World', () => {
     await vi.waitFor(async () => expect(await read({ kind: 'reports' }, call)).toMatchObject({
       text: expect.stringMatching(/发言未送出.*没有发布[\s\S]*小镇暂停[\s\S]*小镇公告[\s\S]*小镇消息/),
     }));
-    expect(h.push).toHaveBeenCalledTimes(1);
+    const [summary, options] = h.push.mock.calls.find(([item]) => item.type === SUMMARY_EVENT)!;
+    expect(options).toEqual({ trigger: 'piggyback' });
+    const summaryText = String(await summary.render());
+    expect(summaryText).toContain('作者更新了规则。');
+    expect(summaryText).not.toMatch(/没有发布|小镇先暂停|晚间更新/);
+    expect(h.push.mock.calls.some(([item]) => item.type === NOTICE_EVENT)).toBe(false);
     expect(h.requests.some(({ url }) => url === BASE + 'agency')).toBe(false);
   });
 
@@ -948,6 +985,32 @@ describe('Fishbowl World', () => {
     expect(response).not.toContain(draft.text);
     expect(h.requests.filter(({ url }) => url === BASE + 'phone')).toMatchObject([{ init: { method: 'GET' } }]);
     expect(h.requests.filter(({ url }) => url === BASE + 'turns/ot_synthetic')).toHaveLength(1);
+  });
+
+  it('rechecks an unconfirmed phone message after the cache window without posting again or waking the fish', async () => {
+    const h = harness();
+    await h.world.start(h.host);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const draft = { to: 'f_peer', text: '只核对这句' };
+    const sentAt = Date.now() / 1_000;
+    const answer = JSON.stringify({ action: 'none', phone: [draft] });
+    expect(await h.world.tools()[0].handler({ turn_id: 'ot_synthetic', answer }, call)).toContain('稍后会自动核对');
+    h.setPhoneThreads([{ kind: 'dm', with: [{ fish_id: draft.to }], messages: [
+      { msg_id: 'confirmed', from: 'f_self', state: 'sent', kind: 'text', text: draft.text, ts: sentAt },
+    ] }]);
+    const reads = () => h.requests.filter(({ url }) => url === BASE + 'phone');
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(reads()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    vi.useRealTimers();
+    await vi.waitFor(async () => expect(await h.invoke('overview', 'status', [])).toMatchObject({
+      townReports: [expect.objectContaining({ kind: 'phone_delivery', ref: 'ot_synthetic', text: '已核对本次 1 条文字送出。' })],
+    }));
+    expect(reads()).toHaveLength(2);
+    expect(h.requests.filter(({ url }) => url === BASE + 'turns/ot_synthetic')).toHaveLength(1);
+    expect(h.requests.some(({ url }) => url === BASE + 'agency')).toBe(false);
+    expect(h.push.mock.calls.find(([event]) => event.type === SUMMARY_EVENT)?.[1]).toEqual({ trigger: 'piggyback' });
   });
 
   it('submits world.do visit and documented phone messages with the agency answer', async () => {
@@ -1802,6 +1865,7 @@ describe('Fishbowl World', () => {
 
   it('queues consent locally and only posts the owner choice, and applies the wake cooldown', async () => {
     const h = harness();
+    h.setEvents([{ id: 41, kind: 'heart_consent', data: { with: { fish_id: 'f_synthetic', name: '测试鱼' }, round: 2 } }]);
     await h.world.start(h.host);
     await vi.waitFor(async () => expect(await h.invoke('overview', 'status', [])).toMatchObject({
       consents: [{ id: '41', name: '测试鱼' }],

@@ -231,7 +231,12 @@
     {
       "type": "fishbowltown.notice",
       "trigger": "flush",
-      "description": "小镇送来形象图更新或已有结果的牌局结算。"
+      "description": "小镇送来需要及时知道的个人通知或已确认结果。"
+    },
+    {
+      "type": "fishbowltown.summary",
+      "trigger": "piggyback",
+      "description": "小镇的一般个人通知随下一次会话合并送达。"
     }
   ],
   "prompts": [

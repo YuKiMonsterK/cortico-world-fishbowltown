@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { EventEnvelope, ToolDef, World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
 import { albumText, gameRecordText, historyTimestamp, roomGiftText, spendingText, townStatusText, visitDialogueText, visitsText, weekText } from './history.ts';
 import { imageFiles, panelImage, placeImages, safeSpriteImageUrl, type TownImage } from './media.ts';
-import { eventConsent, eventTownReport, identifier, MAX_ANNOUNCED_REPORTS, MAX_TOWN_REPORTS, StateFile, TOWN_REPORT_LABEL, type Consent, type DoorRound, type TownReport, type WakeMode, type WorldSettings } from './state.ts';
+import { eventConsent, eventTownReport, identifier, MAX_ANNOUNCED_REPORTS, MAX_TOWN_REPORTS, StateFile, townReportDelivery, TOWN_REPORT_LABEL, type Consent, type DoorRound, type TownReport, type WakeMode, type WorldSettings } from './state.ts';
 import { doorGameTurn, doorRunId, hasChoiceIds, isIslandScheduleTurn, isTreatInvite, knownTurnKind, parseTurn, shopProgramLimits, startsGame, validateAnswer, type Proposal, type Turn } from './turn.ts';
 import { pause, record, retryWait, Town, TownError, townReceiptStatus } from './town.ts';
 
@@ -15,6 +15,7 @@ const ISLE_PANEL = 'isle';
 const PROPOSAL_TTL = 600_000;
 const MAX_RECENT_TURNS = 10;
 const MAX_SEEN_TURNS = 500;
+const PHONE_RECHECK_DELAY = 16_000;
 const DASHBOARD_REFRESH = 60_000;
 const RECORD_CACHE_TTL = 60_000;
 const CACHED_RECORDS = ['record', 'receipts', 'album', 'week', 'room'];
@@ -27,6 +28,7 @@ export { safeSpriteImageUrl } from './media.ts';
 const ENV_PROMPT = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
 export const TURN_EVENT = ID + '.turn';
 export const NOTICE_EVENT = ID + '.notice';
+export const SUMMARY_EVENT = ID + '.summary';
 export const SUBMIT: Omit<ToolDef, 'handler'> = {
   name: ID + '_submit',
   description: '将模型对当前鱼缸回合的答案交给小镇验证。未交卷可按提示在截止前修正；交卷成功后请勿再次提交。',
@@ -133,6 +135,8 @@ type Runtime = {
   turns: Map<string, PendingTurn>;
   seenTurns: Set<string>;
   queuedNotices: Map<string, string[]>;
+  phoneCheckTimers: Set<ReturnType<typeof setTimeout>>;
+  summaryNoticeKey?: string;
   noticeWrite?: Promise<void>;
   proposals: Map<string, PendingProposal>;
   choices: Set<string>;
@@ -487,12 +491,12 @@ export class FishbowlWorld implements World {
     if (!run) return;
     for (const event of events) {
       if (event.source !== ID) continue;
-      if (event.type === NOTICE_EVENT) {
+      if (event.type === NOTICE_EVENT || event.type === SUMMARY_EVENT) {
         const key = event.meta?.fishbowlNotice;
         const ids = typeof key === 'string' ? run.queuedNotices.get(key) : undefined;
         if (ids && typeof key === 'string') {
-          if (outcome === 'discarded') {
-            run.queuedNotices.delete(key);
+          if (outcome === 'discarded' || ids.length === 0) {
+            this.clearNotice(run, key);
             continue;
           }
           const write = run.state.update((state) => ({ ...state,
@@ -500,7 +504,7 @@ export class FishbowlWorld implements World {
           }))
             .catch(() => run.host.log.warn('fishbowl.notice.save_failed'))
             .finally(() => {
-              run.queuedNotices.delete(key);
+              this.clearNotice(run, key);
               if (run.noticeWrite === write) run.noticeWrite = undefined;
             });
           run.noticeWrite = write;
@@ -558,7 +562,8 @@ export class FishbowlWorld implements World {
     }
     const run: Runtime = {
       stop: new AbortController(), api, host, state,
-      turns: new Map(), seenTurns: new Set(), queuedNotices: new Map(), proposals: new Map(), choices: new Set(), jobs: [],
+      turns: new Map(), seenTurns: new Set(), queuedNotices: new Map(), phoneCheckTimers: new Set(),
+      proposals: new Map(), choices: new Set(), jobs: [],
       recentTurns: [], isleRulesRequests: new Map(), stateReady: true, wakeAt: 0, status: '正在连接', eventStatus: '',
       nextAgencyRequestAt: 0,
       lastAgencyAt: state.current.lastAgencyAt, nextWakeAt: state.current.nextWakeAt,
@@ -579,6 +584,7 @@ export class FishbowlWorld implements World {
     this.status = '已停止';
     if (!run) return;
     this.cancelDoorWake(run);
+    for (const timer of run.phoneCheckTimers) clearTimeout(timer);
     run.stop.abort();
     await Promise.allSettled([...run.jobs, run.manualWakeRetry, run.gameMatchesWrite, run.noticeWrite]);
   }
@@ -998,7 +1004,7 @@ export class FishbowlWorld implements World {
             const quotaNotice = (turn.kind === 'door' || turn.kind === 'game' || doorStep) && gameUsage(run).full ? GAME_QUOTA_FULL : '';
             const phoneNotice = phoneTexts.length && !(Array.isArray(operation?.fields)
               && operation.fields.some((field) => record(field) && field.field === 'phone'))
-              ? await this.checkSentPhoneTexts(run, phoneTexts, sentAt, signal, doorStep || Boolean(turn.doorGame)) : '';
+              ? await this.checkSentPhoneTexts(run, phoneTexts, turn.id, sentAt, signal, doorStep || Boolean(turn.doorGame)) : '';
             return [lead, outcome, phoneNotice, shopRentHint, gameFailure, result.notice, quotaNotice].filter(Boolean).join(' ');
           }
           const proposal = result.proposal;
@@ -1029,18 +1035,43 @@ export class FishbowlWorld implements World {
     }
   }
 
-  private async checkSentPhoneTexts(run: Runtime, drafts: ReturnType<typeof outgoingPhoneTexts>, sentAt: number,
+  private async checkSentPhoneTexts(run: Runtime, drafts: ReturnType<typeof outgoingPhoneTexts>, turnId: string, sentAt: number,
     signal: AbortSignal, urgent: boolean): Promise<string> {
-    const unknown = '小手机：小镇未确认文字是否送出，请先核对小手机记录或下一个回合，避免重复发送。';
-    if (urgent || signal.aborted) return unknown;
+    const unknown = '小手机：小镇未确认文字是否送出。扩展稍后会自动核对，请勿重发。';
+    const count = urgent || signal.aborted ? 0 : await this.lookupSentPhoneTexts(run, drafts, sentAt, signal);
+    if (count < drafts.length && !run.stop.signal.aborted) {
+      const timer = setTimeout(async () => {
+        run.phoneCheckTimers.delete(timer);
+        const updated = await this.lookupSentPhoneTexts(run, drafts, sentAt, run.stop.signal);
+        if (updated <= count || run.stop.signal.aborted) return;
+        const report: TownReport = {
+          id: randomUUID(), kind: 'phone_delivery', ts: Date.now() / 1_000, ref: identifier(turnId),
+          text: `已核对本次 ${updated} 条文字送出。`
+            + (updated < drafts.length ? `另 ${drafts.length - updated} 条尚无确认。` : ''),
+        };
+        try {
+          await run.state.update((state) => ({
+            ...state, townReports: [report, ...(state.townReports ?? [])].slice(0, MAX_TOWN_REPORTS),
+          }));
+          this.queueTownNotices(run);
+        } catch {
+          run.host.log.warn('fishbowl.phone.confirmation_save_failed');
+        }
+      }, PHONE_RECHECK_DELAY);
+      run.phoneCheckTimers.add(timer);
+    }
+    if (!count) return unknown;
+    return count === drafts.length ? `小手机：已在小镇会话核对 ${count} 条文字送出。`
+      : `小手机：已核对 ${count} 条文字送出，另 ${drafts.length - count} 条尚无确认。扩展稍后会自动核对，请勿重发。`;
+  }
+
+  private async lookupSentPhoneTexts(run: Runtime, drafts: ReturnType<typeof outgoingPhoneTexts>,
+    sentAt: number, signal: AbortSignal): Promise<number> {
     try {
       const data = await run.api.request('phone', signal, undefined, 2_000);
-      const count = confirmedPhoneTexts(data, drafts, (sentAt - 2_000) / 1_000, (Date.now() + 2_000) / 1_000);
-      if (!count) return unknown;
-      return count === drafts.length ? `小手机：已在小镇会话核对 ${count} 条文字送出。`
-        : `小手机：已核对 ${count} 条文字送出，另 ${drafts.length - count} 条尚无确认，请先核对再决定是否重发。`;
+      return confirmedPhoneTexts(data, drafts, (sentAt - 2_000) / 1_000, (Date.now() + 2_000) / 1_000);
     } catch {
-      return unknown;
+      return 0;
     }
   }
 
@@ -1128,22 +1159,47 @@ export class FishbowlWorld implements World {
 
   private queueTownNotices(run: Runtime): void {
     if (run.stop.signal.aborted) return;
-    const announced = new Set([...(run.state.current.announcedReportIds ?? []), ...[...run.queuedNotices.values()].flat()]);
-    const reports = (run.state.current.townReports ?? []).filter((report) =>
-      (report.kind === 'look_changed' || report.settledGame) && !announced.has(report.id));
-    if (!reports.length) return;
+    if (!run.summaryNoticeKey && this.pendingNotices(run, 'summary').length) this.queueNotice(run, 'summary');
+    const immediate = this.pendingNotices(run, 'immediate');
+    if (immediate.length) this.queueNotice(run, 'immediate', immediate);
+  }
+
+  private clearNotice(run: Runtime, key: string): void {
+    run.queuedNotices.delete(key);
+    if (run.summaryNoticeKey === key) run.summaryNoticeKey = undefined;
+  }
+
+  private pendingNotices(run: Runtime, delivery: 'immediate' | 'summary', ownKey?: string): TownReport[] {
+    const announced = new Set(run.state.current.announcedReportIds);
+    for (const [key, ids] of run.queuedNotices) {
+      if (key !== ownKey) for (const id of ids) announced.add(id);
+    }
+    return (run.state.current.townReports ?? []).filter((report) => townReportDelivery(report) === delivery && !announced.has(report.id));
+  }
+
+  private queueNotice(run: Runtime, delivery: 'immediate' | 'summary', reports: TownReport[] = []): void {
     const key = randomUUID();
+    const summary = delivery === 'summary';
+    if (summary) run.summaryNoticeKey = key;
     run.queuedNotices.set(key, reports.map((report) => report.id));
     try {
       run.host.pushDeferred({
-        type: NOTICE_EVENT, origin: 'external', senderKey: ID,
+        type: summary ? SUMMARY_EVENT : NOTICE_EVENT, origin: 'external', senderKey: ID,
         meta: { fishbowlNotice: key },
-        render: () => run.stop.signal.aborted ? null : '〔小镇即时回报〕\n'
-          + reports.slice().reverse().map(townReportLine).join('\n')
-          + '\n形象图消息仅供知悉；比赛只转述小镇已给的结果。如有待答的限时回合，先交卷。',
-      }, { trigger: 'flush' });
+        render: () => {
+          if (run.stop.signal.aborted) return null;
+          const pending = summary ? this.pendingNotices(run, 'summary', key) : reports;
+          if (!pending.length) return null;
+          if (summary) run.queuedNotices.set(key, pending.map((report) => report.id));
+          const lines = (summary ? pending.slice(0, 5) : [...pending]).reverse().map(townReportLine);
+          if (summary && pending.length > 5) lines.push('其余个人通知可查小镇回报。');
+          return [summary ? '〔小镇个人通知摘要〕' : '〔小镇即时回报〕', ...lines,
+            '这些是小镇送来的消息。需要主人确认的事项请等主人决定；限时回合先交卷。',
+          ].join('\n');
+        },
+      }, { trigger: summary ? 'piggyback' : 'flush' });
     } catch {
-      run.queuedNotices.delete(key);
+      this.clearNotice(run, key);
       run.host.log.warn('fishbowl.notice.queue_failed');
     }
   }
